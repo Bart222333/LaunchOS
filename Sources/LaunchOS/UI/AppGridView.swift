@@ -120,6 +120,7 @@ final class AppGridView: NSView {
             selectedIndex = nil
         }
         applyStripPosition(animated: animated)
+        updateVisiblePagesAndIcons()
         if changed {
             onPageChanged?(currentPage, totalPages)
         }
@@ -208,6 +209,28 @@ final class AppGridView: NSView {
 
         layoutStripAndCells(animated: false)
         updateSelectionVisuals()
+        updateVisiblePagesAndIcons()
+    }
+
+    /// 仅显示当前页与左右相邻页的 cell（大幅减少远端页离屏 CALayer 合成开销），
+    /// 并按「当前页 .veryHigh → 相邻页 .normal → 其余页 .low」分级调度图标加载
+    private func updateVisiblePagesAndIcons() {
+        let perPage = max(1, columns * rows)
+        for (idx, cell) in cells.enumerated() {
+            let page = idx / perPage
+            let dist = abs(page - currentPage)
+            let shouldShow = dist <= 1
+            if cell.isHidden == shouldShow {
+                cell.isHidden = !shouldShow
+            }
+            if dist == 0 {
+                cell.ensureIconLoaded(priority: .veryHigh)
+            } else if dist == 1 {
+                cell.ensureIconLoaded(priority: .normal)
+            } else {
+                cell.ensureIconLoaded(priority: .low)
+            }
+        }
     }
 
     private func updateSelectionVisuals() {
@@ -262,6 +285,9 @@ final class AppGridView: NSView {
             for (globalIdx, maybeCell) in ordered.enumerated() {
                 guard let cell = maybeCell else { continue }
                 let page = globalIdx / perPage
+                if abs(page - self.currentPage) <= 1 && cell.isHidden {
+                    cell.isHidden = false
+                }
                 let inPageIdx = globalIdx % perPage
                 let row = inPageIdx / self.columns
                 let col = inPageIdx % self.columns

@@ -24,6 +24,7 @@ final class FolderOverlayView: NSView, NSTextFieldDelegate {
     private var dragOutTimer: Timer?
     private var pendingDragOutAppID: String?
     private var folder: AppItem? = nil
+    private var pendingCloseOnMouseUp = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -352,7 +353,10 @@ final class FolderOverlayView: NSView, NSTextFieldDelegate {
         updateTrackingAreas()
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
+        pendingCloseOnMouseUp = false
         let local = convert(event.locationInWindow, from: nil)
         if titleField.frame.insetBy(dx: -10, dy: -4).contains(local) {
             beginRenaming()
@@ -363,7 +367,30 @@ final class FolderOverlayView: NSView, NSTextFieldDelegate {
             return
         }
         if !container.frame.contains(local) {
+            // 在 mouseUp 时才真正关闭文件夹并露出底层网格，
+            // 彻底阻止按下/松开事件穿透到底层主网格误打开应用
+            pendingCloseOnMouseUp = true
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        // 拦截拖拽事件，避免穿透到底层主网格触发翻页
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard pendingCloseOnMouseUp else { return }
+        pendingCloseOnMouseUp = false
+        let local = convert(event.locationInWindow, from: nil)
+        if !container.frame.contains(local) {
             onClose?()
         }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        // 拦截右键事件，避免穿透到底层主网格
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        // 拦截滚轮/触控板滑动，避免文件夹打开时误翻底层主网格页面
     }
 }

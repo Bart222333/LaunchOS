@@ -5,6 +5,7 @@ import CoreImage
 final class WallpaperBackgroundView: NSView {
     private static let ciContext = CIContext(options: [.cacheIntermediates: false])
 
+    private let fallbackBlurView = NSVisualEffectView()
     private let imageLayer = CALayer()
     private let tintLayer = CALayer()
 
@@ -17,6 +18,13 @@ final class WallpaperBackgroundView: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1.0).cgColor
+
+        fallbackBlurView.material = .hudWindow
+        fallbackBlurView.blendingMode = .behindWindow
+        fallbackBlurView.state = .active
+        fallbackBlurView.appearance = NSAppearance(named: .darkAqua)
+        fallbackBlurView.isHidden = true
+        addSubview(fallbackBlurView)
 
         imageLayer.contentsGravity = .resizeAspectFill
         layer?.addSublayer(imageLayer)
@@ -31,6 +39,7 @@ final class WallpaperBackgroundView: NSView {
     }
 
     func syncLayers() {
+        fallbackBlurView.frame = bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         imageLayer.frame = bounds
@@ -68,6 +77,8 @@ final class WallpaperBackgroundView: NSView {
                     guard let self = self, self.requestGeneration == generation else { return }
                     self.loadAndApply(blur: blur, attempt: attempt + 1, generation: generation)
                 }
+            } else {
+                activateGlassFallback()
             }
             return
         }
@@ -90,9 +101,9 @@ final class WallpaperBackgroundView: NSView {
                             self.loadAndApply(blur: blur, attempt: attempt + 1, generation: generation)
                         }
                     } else {
-                        self.imageLayer.contents = nil
                         self.cachedKey = nil
                         self.cachedImage = nil
+                        self.activateGlassFallback()
                     }
                 }
                 return
@@ -111,9 +122,24 @@ final class WallpaperBackgroundView: NSView {
         }
     }
 
-    private func applyImage(_ cg: CGImage?, scale: CGFloat) {
+    private func activateGlassFallback() {
+        fallbackBlurView.frame = bounds
+        fallbackBlurView.isHidden = false
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        imageLayer.contents = nil
+        layer?.backgroundColor = NSColor.clear.cgColor
+        tintLayer.backgroundColor = NSColor(srgbRed: 0.05, green: 0.10, blue: 0.24, alpha: 0.22).cgColor
+        tintLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    private func applyImage(_ cg: CGImage?, scale: CGFloat) {
+        fallbackBlurView.isHidden = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1.0).cgColor
+        tintLayer.backgroundColor = NSColor(srgbRed: 0.05, green: 0.10, blue: 0.28, alpha: 0.42).cgColor
         imageLayer.contentsScale = scale
         imageLayer.contents = cg
         imageLayer.frame = bounds

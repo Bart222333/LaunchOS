@@ -1,5 +1,8 @@
 import AppKit
+import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// 高性能应用扫描与异步 LRU 图标缓存引擎：
 /// - 扫描阶段仅读取 Contents/Info.plist（不初始化完整 Bundle 对象），速度提升数倍
@@ -9,11 +12,24 @@ final class AppScanner {
     static let shared = AppScanner()
 
     private let iconCache = NSCache<NSString, NSImage>()
-    private let iconRenderQueue = DispatchQueue(
-        label: "local.bart222.launchos.icon-render",
-        qos: .userInitiated,
-        attributes: .concurrent
-    )
+    /// 受控并发队列（6 并发）：避免一次性涌入上百线程抢占 IconServices XPC 锁导致整体卡死
+    private let iconLoadQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "local.bart222.launchos.icon-render"
+        q.qualityOfService = .userInitiated
+        q.maxConcurrentOperationCount = 6
+        return q
+    }()
+    private let inflightLock = NSLock()
+    private var inflightCallbacks: [NSString: [(NSImage) -> Void]] = [:]
+    private var inflightOperations: [NSString: BlockOperation] = [:]
+    private let diskIconCacheDir: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let dir = base.appendingPathComponent("local.bart222.LaunchOS/icons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
     private let selfBundleID = Bundle.main.bundleIdentifier ?? "local.bart222.LaunchOS"
     private var directoryWatchSources: [DispatchSourceFileSystemObject] = []
     private var directoryWatchWorkItem: DispatchWorkItem?
@@ -92,6 +108,7 @@ final class AppScanner {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
             PersistenceStore.shared.saveAppsCache(sorted)
+            self.pruneOrphanDiskIconCache(validApps: sorted)
             DispatchQueue.main.async {
                 completion(sorted)
             }
@@ -220,36 +237,114 @@ final class AppScanner {
         if let cached = iconCache.object(forKey: key) {
             return cached
         }
-        let rendered = Self.rasterizeIcon(forFile: item.path, pixelSize: bucket)
+        let rendered = loadFromDiskOrRasterize(path: item.path, pixelSize: bucket)
         let cost = bucket * bucket * 4
         iconCache.setObject(rendered, forKey: key, cost: cost)
         return rendered
     }
 
-    /// 异步加载并缓存高清图标，完成后在主线程回调
-    func loadIconAsync(for item: AppItem, pixelSize: Int, completion: @escaping (NSImage) -> Void) {
+    /// 异步加载并缓存高清图标，支持优先级调度与同 key 请求合并，完成后在主线程回调
+    func loadIconAsync(
+        for item: AppItem,
+        pixelSize: Int,
+        priority: Operation.QueuePriority = .normal,
+        completion: @escaping (NSImage) -> Void
+    ) {
         let bucket = pixelSize <= 96 ? 128 : 256
         let key = cacheKey(path: item.path, pixelSize: bucket)
         if let cached = iconCache.object(forKey: key) {
             completion(cached)
             return
         }
+
+        inflightLock.lock()
+        if var existing = inflightCallbacks[key] {
+            existing.append(completion)
+            inflightCallbacks[key] = existing
+            // 若新请求优先级更高（例如用户刚翻到该页），直接提升在途任务优先级
+            if let op = inflightOperations[key], priority.rawValue > op.queuePriority.rawValue {
+                op.queuePriority = priority
+            }
+            inflightLock.unlock()
+            return
+        }
+        inflightCallbacks[key] = [completion]
         let path = item.path
-        iconRenderQueue.async { [weak self] in
-            let rendered = Self.rasterizeIcon(forFile: path, pixelSize: bucket)
+        let op = BlockOperation { [weak self] in
+            guard let self = self else { return }
+            let rendered = self.loadFromDiskOrRasterize(path: path, pixelSize: bucket)
             let cost = bucket * bucket * 4
-            self?.iconCache.setObject(rendered, forKey: key, cost: cost)
+            self.iconCache.setObject(rendered, forKey: key, cost: cost)
+
+            self.inflightLock.lock()
+            let callbacks = self.inflightCallbacks.removeValue(forKey: key) ?? []
+            self.inflightOperations.removeValue(forKey: key)
+            self.inflightLock.unlock()
+
             DispatchQueue.main.async {
-                completion(rendered)
+                for cb in callbacks {
+                    cb(rendered)
+                }
             }
         }
+        op.queuePriority = priority
+        inflightOperations[key] = op
+        inflightLock.unlock()
+
+        iconLoadQueue.addOperation(op)
     }
 
     func preloadIcons(for items: [AppItem]) {
-        iconRenderQueue.async { [weak self] in
+        for (idx, item) in items.enumerated() {
+            let prio: Operation.QueuePriority = idx < 35 ? .high : .veryLow
+            loadIconAsync(for: item, pixelSize: 256, priority: prio) { _ in }
+        }
+    }
+
+    // MARK: - 磁盘缩略图缓存（path + mtime 自动失效，冷启动免 IconServices 解码）
+
+    private func diskCacheFileName(forPath path: String, pixelSize: Int) -> String {
+        let mtime = Int((try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0)
+        let digest = SHA256.hash(data: Data("\(path)|\(mtime)|\(pixelSize)".utf8))
+        let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+        return "\(hex).png"
+    }
+
+    private func loadFromDiskOrRasterize(path: String, pixelSize: Int) -> NSImage {
+        let fileURL = diskIconCacheDir.appendingPathComponent(diskCacheFileName(forPath: path, pixelSize: pixelSize))
+        if let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
+           let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) {
+            return NSImage(cgImage: cg, size: NSSize(width: CGFloat(pixelSize), height: CGFloat(pixelSize)))
+        }
+
+        let rendered = Self.rasterizeIcon(forFile: path, pixelSize: pixelSize)
+        var rect = NSRect(origin: .zero, size: NSSize(width: CGFloat(pixelSize), height: CGFloat(pixelSize)))
+        if let cg = rendered.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+           let dest = CGImageDestinationCreateWithURL(fileURL as CFURL, UTType.png.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, cg, nil)
+            CGImageDestinationFinalize(dest)
+        }
+        return rendered
+    }
+
+    /// 每次全量扫描完成后在后台清理已卸载或旧版本的孤儿磁盘图标缓存
+    private func pruneOrphanDiskIconCache(validApps: [AppItem]) {
+        DispatchQueue.global(qos: .background).async { [weak self] in
             guard let self = self else { return }
-            for item in items.prefix(42) {
-                _ = self.icon(for: item, pixelSize: 256)
+            var validNames = Set<String>()
+            validNames.reserveCapacity(validApps.count * 2)
+            for app in validApps {
+                validNames.insert(self.diskCacheFileName(forPath: app.path, pixelSize: 256))
+                validNames.insert(self.diskCacheFileName(forPath: app.path, pixelSize: 128))
+            }
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(at: self.diskIconCacheDir, includingPropertiesForKeys: nil) else {
+                return
+            }
+            for file in files where file.pathExtension == "png" {
+                if !validNames.contains(file.lastPathComponent) {
+                    try? fm.removeItem(at: file)
+                }
             }
         }
     }

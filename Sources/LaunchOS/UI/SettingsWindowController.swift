@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 /// 精简原生设置窗口（使用系统控件，跟随浅色/深色外观）
 final class SettingsWindowController: NSWindowController {
@@ -17,11 +18,13 @@ final class SettingsWindowController: NSWindowController {
     private let showHiddenCheck = NSButton(checkboxWithTitle: "显示已隐藏的应用", target: nil, action: nil)
     private let blurWallpaperCheck = NSButton(checkboxWithTitle: "模糊壁纸（全屏模式）", target: nil, action: nil)
     private let trackpadPinchCheck = NSButton(checkboxWithTitle: "触控板捏合手势（唤起 / 收起）", target: nil, action: nil)
+    private let launchAtLoginCheck = NSButton(checkboxWithTitle: "登录时自动启动", target: nil, action: nil)
+    private let vgnMacroCheck = NSButton(checkboxWithTitle: "兼容外接键盘宏热键（⌃⌥⇧L / ⌃⌘⇧L）", target: nil, action: nil)
 
     init(settings: LaunchSettings) {
         self.settings = settings
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
+            contentRect: NSRect(x: 0, y: 0, width: 430, height: 460),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -105,6 +108,14 @@ final class SettingsWindowController: NSWindowController {
         trackpadPinchCheck.action = #selector(handleTogglesChanged)
         grid.addRow(with: [NSGridCell.emptyContentView, trackpadPinchCheck])
 
+        launchAtLoginCheck.target = self
+        launchAtLoginCheck.action = #selector(handleLaunchAtLoginChanged)
+        grid.addRow(with: [NSGridCell.emptyContentView, launchAtLoginCheck])
+
+        vgnMacroCheck.target = self
+        vgnMacroCheck.action = #selector(handleTogglesChanged)
+        grid.addRow(with: [NSGridCell.emptyContentView, vgnMacroCheck])
+
         let hintLabel = NSTextField(labelWithString: "v\(UpdateChecker.shared.currentVersion)  ·  快捷键：F4 唤起 / 收起  ·  数据目录：Application Support/local.bart222.LaunchOS")
         hintLabel.font = NSFont.systemFont(ofSize: 11)
         hintLabel.textColor = .tertiaryLabelColor
@@ -160,6 +171,8 @@ final class SettingsWindowController: NSWindowController {
         showHiddenCheck.state = settings.showHiddenApps ? .on : .off
         blurWallpaperCheck.state = settings.blurWallpaper ? .on : .off
         trackpadPinchCheck.state = settings.enableTrackpadPinch ? .on : .off
+        launchAtLoginCheck.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        vgnMacroCheck.state = settings.enableVgnMacroHotKeys ? .on : .off
     }
 
     @objc private func handleModeChanged() {
@@ -175,8 +188,13 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func handleIconSliderChanged() {
         let rounded = iconSlider.doubleValue.rounded()
-        settings.iconSize = rounded
         iconValueLabel.stringValue = "\(Int(rounded)) pt"
+        // 拖动期间仅实时更新数值，松手时再重排网格，避免在老 Mac/x86 上拖滑块疯狂重建视图卡顿
+        if let event = NSApp.currentEvent, event.type == .leftMouseDragged {
+            return
+        }
+        guard settings.iconSize != rounded else { return }
+        settings.iconSize = rounded
         onSettingsChanged?(settings)
     }
 
@@ -194,7 +212,21 @@ final class SettingsWindowController: NSWindowController {
         settings.showHiddenApps = showHiddenCheck.state == .on
         settings.blurWallpaper = blurWallpaperCheck.state == .on
         settings.enableTrackpadPinch = trackpadPinchCheck.state == .on
+        settings.enableVgnMacroHotKeys = vgnMacroCheck.state == .on
         onSettingsChanged?(settings)
+    }
+
+    @objc private func handleLaunchAtLoginChanged() {
+        let enable = launchAtLoginCheck.state == .on
+        do {
+            if enable {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            launchAtLoginCheck.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+        }
     }
 
     @objc private func handleResetHidden() {

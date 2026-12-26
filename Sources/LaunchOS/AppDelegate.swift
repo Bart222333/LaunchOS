@@ -265,7 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func registerHotKey() {
         HotKeyManager.shared.register(
             keyCode: settings.hotKeyCode,
-            modifiers: settings.hotKeyModifiers
+            modifiers: settings.hotKeyModifiers,
+            enableMacroHotKeys: settings.enableVgnMacroHotKeys
         ) { [weak self] in
             self?.togglePanel()
         }
@@ -408,11 +409,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for idx in userFolders.indices {
             userFolders[idx].appIDs.removeAll { $0 == appID }
         }
-        userFolders.removeAll { $0.appIDs.isEmpty }
 
         layout.folderCustom = custom
         layout.folderRemoved = removed
         layout.userFolders = userFolders
+        pruneSingletonUserFolders()
+    }
+
+    /// 清理只剩 0 或 1 个应用的用户文件夹：自动解散并将最后 1 个应用原地放回原文件夹槽位
+    private func pruneSingletonUserFolders() {
+        let userFolders = layout.userFolders ?? []
+        var kept: [UserFolder] = []
+        var order = layout.appOrder
+
+        for uf in userFolders {
+            if uf.appIDs.count <= 1 {
+                if let lastAppID = uf.appIDs.first {
+                    if var currentOrder = order {
+                        if let folderIdx = currentOrder.firstIndex(of: uf.id) {
+                            currentOrder[folderIdx] = lastAppID
+                        } else if !currentOrder.contains(lastAppID) {
+                            currentOrder.append(lastAppID)
+                        }
+                        order = currentOrder
+                    }
+                } else {
+                    order?.removeAll { $0 == uf.id }
+                }
+                layout.folderRenames?.removeValue(forKey: uf.id)
+                layout.folderItemOrders?.removeValue(forKey: uf.id)
+            } else {
+                kept.append(uf)
+            }
+        }
+        layout.userFolders = kept
+        layout.appOrder = order
     }
 
     /// 把应用拖进任意文件夹（支持预置文件夹和用户新建文件夹）
@@ -641,10 +672,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             var userFolders = layout.userFolders ?? []
             guard let idx = userFolders.firstIndex(where: { $0.id == folderID }) else { return }
             userFolders[idx].appIDs.removeAll { $0 == appID }
-            if userFolders[idx].appIDs.isEmpty {
-                userFolders.remove(at: idx)
-            }
             layout.userFolders = userFolders
+            pruneSingletonUserFolders()
         } else {
             let presetKey = String(folderID.dropFirst("folder:".count))
             var custom = layout.folderCustom ?? [:]
@@ -996,10 +1025,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let controller = SettingsWindowController(settings: settings)
             controller.onSettingsChanged = { [weak self] updated in
                 guard let self = self else { return }
+                let hotKeyChanged = updated.enableVgnMacroHotKeys != self.settings.enableVgnMacroHotKeys
+                    || updated.hotKeyCode != self.settings.hotKeyCode
+                    || updated.hotKeyModifiers != self.settings.hotKeyModifiers
                 self.settings = updated
                 PersistenceStore.shared.saveSettings(updated)
                 self.updateStatusItem()
                 TrackpadGestureManager.shared.setEnabled(updated.enableTrackpadPinch)
+                if hotKeyChanged {
+                    self.registerHotKey()
+                }
                 self.applyDisplayModeAppearance()
             }
             controller.onResetHidden = { [weak self] in

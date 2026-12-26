@@ -42,6 +42,26 @@ struct LaunchSettings: Codable, Equatable {
     var sortMode: SortMode = .custom
     var hotKeyCode: UInt32 = 118          // 默认 F4 (kVK_F4)
     var hotKeyModifiers: UInt32 = 0       // 无修饰键
+    var enableVgnMacroHotKeys: Bool = false // 外接键盘板载宏兼容（⌃⌥⇧L / ⌃⌘⇧L，默认关闭防冲突）
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        displayMode = try c.decodeIfPresent(DisplayMode.self, forKey: .displayMode) ?? .fullScreen
+        columns = try c.decodeIfPresent(Int.self, forKey: .columns) ?? 7
+        rows = try c.decodeIfPresent(Int.self, forKey: .rows) ?? 5
+        iconSize = try c.decodeIfPresent(Double.self, forKey: .iconSize) ?? 120
+        showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
+        preventClickEmptyDismiss = try c.decodeIfPresent(Bool.self, forKey: .preventClickEmptyDismiss) ?? false
+        showHiddenApps = try c.decodeIfPresent(Bool.self, forKey: .showHiddenApps) ?? false
+        blurWallpaper = try c.decodeIfPresent(Bool.self, forKey: .blurWallpaper) ?? true
+        enableTrackpadPinch = try c.decodeIfPresent(Bool.self, forKey: .enableTrackpadPinch) ?? true
+        sortMode = try c.decodeIfPresent(SortMode.self, forKey: .sortMode) ?? .custom
+        hotKeyCode = try c.decodeIfPresent(UInt32.self, forKey: .hotKeyCode) ?? 118
+        hotKeyModifiers = try c.decodeIfPresent(UInt32.self, forKey: .hotKeyModifiers) ?? 0
+        enableVgnMacroHotKeys = try c.decodeIfPresent(Bool.self, forKey: .enableVgnMacroHotKeys) ?? false
+    }
 
     var itemsPerPage: Int {
         max(1, columns * rows)

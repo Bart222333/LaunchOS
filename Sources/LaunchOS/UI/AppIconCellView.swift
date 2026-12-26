@@ -85,7 +85,9 @@ final class AppIconCellView: NSView {
         imageView.alphaValue = isHiddenApp ? 0.48 : 1.0
         iconContainer.addSubview(imageView)
 
-        loadIconIfNeeded(pixelSize: 256)
+        // 命中内存缓存时同步 0ms 上屏；未命中由 AppGridView 按当前页优先级统一调度加载，
+        // 避免一次性为所有不可见页并发发起上百次图标解码堵塞当前页。
+        applyCachedIconIfAvailable()
 
         let displayName = AppNameLocalizer.localizedName(for: item)
         titleLabel.attributedStringValue = AppNameLocalizer.attributedName(displayName)
@@ -137,9 +139,25 @@ final class AppIconCellView: NSView {
         CATransaction.commit()
     }
 
-    private func loadIconIfNeeded(pixelSize: Int) {
-        let bucket = pixelSize <= 96 ? 128 : 256
-        guard bucket != requestedIconBucket || imageView.image == nil else { return }
+    private func applyCachedIconIfAvailable() {
+        let bucket = 256
+        if item.isFolder {
+            if let cached = FolderIconRenderer.cachedImage(items: item.folderItems ?? [], pixelSize: bucket) {
+                requestedIconBucket = bucket
+                imageView.image = cached
+            }
+        } else {
+            if let cached = AppScanner.shared.cachedIcon(for: item, pixelSize: bucket) {
+                requestedIconBucket = bucket
+                imageView.image = cached
+            }
+        }
+    }
+
+    /// 由 AppGridView 按「当前页 .veryHigh → 相邻页 .normal → 其余页 .low」调度图标加载
+    func ensureIconLoaded(priority: Operation.QueuePriority) {
+        let bucket = 256
+        if imageView.image != nil && requestedIconBucket == bucket { return }
         requestedIconBucket = bucket
 
         if item.isFolder {
@@ -155,7 +173,7 @@ final class AppIconCellView: NSView {
             if let cached = AppScanner.shared.cachedIcon(for: item, pixelSize: bucket) {
                 imageView.image = cached
             } else {
-                AppScanner.shared.loadIconAsync(for: item, pixelSize: bucket) { [weak self] img in
+                AppScanner.shared.loadIconAsync(for: item, pixelSize: bucket, priority: priority) { [weak self] img in
                     self?.imageView.image = img
                 }
             }
@@ -191,8 +209,6 @@ final class AppIconCellView: NSView {
 
         let scale = window?.backingScaleFactor ?? 2.0
         imageView.layer?.contentsScale = scale
-        let pixelSide = max(128, min(256, Int((resolvedInt * scale).rounded())))
-        loadIconIfNeeded(pixelSize: pixelSide)
 
         let haloFrame = iconFrame.insetBy(dx: -10, dy: -10)
         CATransaction.begin()

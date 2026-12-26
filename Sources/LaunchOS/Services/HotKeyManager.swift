@@ -8,6 +8,7 @@ final class HotKeyManager {
     static let shared = HotKeyManager()
 
     private var hotKeyRef: EventHotKeyRef?
+    private var macroHotKeyRefs: [EventHotKeyRef] = []
     private var eventHandlerRef: EventHandlerRef?
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -18,7 +19,7 @@ final class HotKeyManager {
 
     private init() {}
 
-    func register(keyCode: UInt32, modifiers: UInt32, action: @escaping () -> Void) {
+    func register(keyCode: UInt32, modifiers: UInt32, enableMacroHotKeys: Bool = false, action: @escaping () -> Void) {
         unregister()
         self.registeredKeyCode = keyCode
         self.registeredModifiers = modifiers
@@ -65,13 +66,21 @@ final class HotKeyManager {
             0,
             &hotKeyRef
         )
-        // 同时注册 VGN S99 板载宏快捷键 ⌃⌥⇧L 与 ⌃⌘⇧L（兼容 Mac 层 Alt/Win 互换）
-        let macroID1 = EventHotKeyID(signature: OSType(0x4C4F5331), id: 2)
-        var macroRef1: EventHotKeyRef?
-        RegisterEventHotKey(37, UInt32(controlKey | optionKey | shiftKey), macroID1, GetApplicationEventTarget(), 0, &macroRef1)
-        let macroID2 = EventHotKeyID(signature: OSType(0x4C4F5331), id: 3)
-        var macroRef2: EventHotKeyRef?
-        RegisterEventHotKey(37, UInt32(controlKey | cmdKey | shiftKey), macroID2, GetApplicationEventTarget(), 0, &macroRef2)
+        // 可选注册外接键盘板载宏快捷键 ⌃⌥⇧L 与 ⌃⌘⇧L（兼容 Mac 层 Alt/Win 互换；默认关闭避免占用他人系统热键）
+        if enableMacroHotKeys {
+            let macroID1 = EventHotKeyID(signature: OSType(0x4C4F5331), id: 2)
+            var macroRef1: EventHotKeyRef?
+            if RegisterEventHotKey(37, UInt32(controlKey | optionKey | shiftKey), macroID1, GetApplicationEventTarget(), 0, &macroRef1) == noErr,
+               let ref1 = macroRef1 {
+                macroHotKeyRefs.append(ref1)
+            }
+            let macroID2 = EventHotKeyID(signature: OSType(0x4C4F5331), id: 3)
+            var macroRef2: EventHotKeyRef?
+            if RegisterEventHotKey(37, UInt32(controlKey | cmdKey | shiftKey), macroID2, GetApplicationEventTarget(), 0, &macroRef2) == noErr,
+               let ref2 = macroRef2 {
+                macroHotKeyRefs.append(ref2)
+            }
+        }
 
         installEventTap()
     }
@@ -159,6 +168,10 @@ final class HotKeyManager {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil
         }
+        for ref in macroHotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        macroHotKeyRefs.removeAll()
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
             eventHandlerRef = nil

@@ -60,12 +60,12 @@ enum FolderIconRenderer {
         if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
             NSGraphicsContext.current = ctx
 
-            let tile = side * 0.86
+            let tile = side * 0.88
             let offset = (side - tile) / 2
             let bg = NSBezierPath(
                 roundedRect: NSRect(x: offset, y: offset, width: tile, height: tile),
-                xRadius: tile * 0.26,
-                yRadius: tile * 0.26
+                xRadius: tile * 0.23,
+                yRadius: tile * 0.23
             )
             NSColor.white.withAlphaComponent(0.16).setFill()
             bg.fill()
@@ -74,10 +74,12 @@ enum FolderIconRenderer {
             bg.stroke()
 
             let cols = 3
+            // 独立外边距（13.5%）与内部间距（5.5%），避免角落小图标贴死在圆角边框上
+            let inset = tile * 0.135
             let gap = tile * 0.055
-            let mini = (tile - gap * CGFloat(cols + 1)) / CGFloat(cols)
-            let miniPx = max(32, Int(mini))
-            let origin = offset + gap
+            let mini = (tile - inset * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols)
+            let miniPx = max(32, Int(mini.rounded()))
+            let origin = offset + inset
             var drawn = 0
             for row in 0..<cols {
                 let flippedRow = cols - 1 - row

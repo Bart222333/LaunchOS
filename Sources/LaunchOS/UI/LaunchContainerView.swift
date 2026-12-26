@@ -95,9 +95,6 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         }
         addSubview(gridView)
 
-        // 文件夹全屏视图（默认隐藏）
-        addSubview(folderOverlay)
-
         // 搜索胶囊（纯视觉底层；控件全部挂在容器上，避免 NSVisualEffectView 拦截子视图事件）
         searchCapsule.material = .hudWindow
         searchCapsule.blendingMode = .behindWindow
@@ -120,9 +117,14 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         searchIcon.contentTintColor = NSColor.white.withAlphaComponent(0.72)
         addSubview(searchIcon)
 
+        searchField.cell = VerticallyCenteredTextFieldCell()
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
+        searchField.isEditable = true
+        searchField.isSelectable = true
+        searchField.usesSingleLineMode = true
+        searchField.lineBreakMode = .byTruncatingTail
         searchField.font = NSFont.systemFont(ofSize: 14, weight: .regular)
         searchField.textColor = .white
         searchField.delegate = self
@@ -144,6 +146,9 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         menuButton.target = self
         menuButton.action = #selector(handleMenuButton)
         addSubview(menuButton)
+
+        // 文件夹全屏视图放在主网格与搜索栏之上，彻底遮挡并拦截底层点击事件（默认隐藏）
+        addSubview(folderOverlay)
 
         applyAppearance(isFullScreen: false)
         setupUnifiedManualDrag()
@@ -505,34 +510,53 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         folderOverlay.frame = b
         if isFolderMode { return }
 
-        // 顶部搜索胶囊（对齐参考：窄胶囊、居中、贴近顶部）
-        let searchW: CGFloat = isFullScreenMode
+        // 顶部搜索胶囊（对齐参考：窄胶囊、居中、贴近顶部，严格整数像素）
+        let searchW: CGFloat = floor(isFullScreenMode
             ? min(320, max(224, b.width * 0.125))
-            : min(b.width - 120, 300)
+            : min(b.width - 120, 300))
         let topMargin: CGFloat = isFullScreenMode ? 46 : 18
         searchCapsule.frame = NSRect(
-            x: (b.width - searchW) / 2,
-            y: b.height - topMargin - capsuleHeight,
+            x: floor((b.width - searchW) / 2),
+            y: floor(b.height - topMargin - capsuleHeight),
             width: searchW,
             height: capsuleHeight
         )
         capsuleTintLayer.frame = searchCapsule.bounds
 
-        // 搜索胶囊内控件（控件挂在容器上，坐标 = 胶囊原点 + 内部偏移）
+        // 搜索胶囊内控件（偶数尺寸 + 垂直居中单元格，保证放大镜 / 文本 / ••• 严格在同一条水平中线上）
         let cap = searchCapsule.frame
         let iconSize: CGFloat = 16
-        let iconY = cap.minY + (capsuleHeight - iconSize) / 2
-        searchIcon.frame = NSRect(x: cap.minX + 13, y: iconY, width: iconSize, height: iconSize)
+        searchIcon.frame = NSRect(
+            x: cap.minX + 13,
+            y: floor(cap.minY + (capsuleHeight - iconSize) / 2),
+            width: iconSize,
+            height: iconSize
+        )
 
-        let menuW: CGFloat = 19
-        menuButton.frame = NSRect(x: cap.minX + searchW - menuW - 10, y: cap.minY + (capsuleHeight - menuW) / 2, width: menuW, height: menuW)
+        let menuW: CGFloat = 18
+        menuButton.frame = NSRect(
+            x: cap.maxX - menuW - 11,
+            y: floor(cap.minY + (capsuleHeight - menuW) / 2),
+            width: menuW,
+            height: menuW
+        )
 
-        let clearW: CGFloat = 17
-        clearButton.frame = NSRect(x: menuButton.frame.minX - clearW - 6, y: cap.minY + (capsuleHeight - clearW) / 2, width: clearW, height: clearW)
+        let clearW: CGFloat = 16
+        clearButton.frame = NSRect(
+            x: menuButton.frame.minX - clearW - 6,
+            y: floor(cap.minY + (capsuleHeight - clearW) / 2),
+            width: clearW,
+            height: clearW
+        )
 
-        let fieldLeft = cap.minX + 37
+        let fieldLeft = cap.minX + 36
         let fieldRight = (clearButton.isHidden ? menuButton.frame.minX : clearButton.frame.minX) - 6
-        searchField.frame = NSRect(x: fieldLeft, y: cap.minY + (capsuleHeight - 22) / 2, width: max(40, fieldRight - fieldLeft), height: 22)
+        searchField.frame = NSRect(
+            x: fieldLeft,
+            y: cap.minY,
+            width: max(40, fieldRight - fieldLeft),
+            height: capsuleHeight
+        )
 
         // 主网格（对齐参考：左右留白更宽，底部为页码点与程序坞留出空间）
         // 网格左右各有 12 pt 内边距，七列时每列占屏宽的 1/8。
@@ -677,4 +701,25 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
 /// 不会被「激活窗口」吞掉（启动台类浮窗的标准行为）。
 final class FirstClickButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// 严格垂直居中的单行 NSTextFieldCell（解决 AppKit 无边框输入框文字偏顶、与两侧图标无法对齐的经典问题）
+final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
+    private func centeredRect(for bounds: NSRect) -> NSRect {
+        let textHeight = cellSize(forBounds: bounds).height
+        let yOffset = floor((bounds.height - textHeight) / 2)
+        return NSRect(x: bounds.origin.x, y: bounds.origin.y + yOffset, width: bounds.width, height: textHeight)
+    }
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        centeredRect(for: super.drawingRect(forBounds: rect))
+    }
+
+    override func edit(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, event: NSEvent?) {
+        super.edit(withFrame: centeredRect(for: rect), in: controlView, editor: textObj, delegate: delegate, event: event)
+    }
+
+    override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, start selStart: Int, length selLength: Int) {
+        super.select(withFrame: centeredRect(for: rect), in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+    }
 }
