@@ -1,0 +1,620 @@
+import AppKit
+
+/// 启动台主容器视图 —— UI 对齐参考 LaunchOS 2.5.1：
+/// - 全屏模式：无面板遮罩，直接透出桌面壁纸；菜单栏自动隐藏，程序坞悬浮于上层
+/// - 窗口模式：深色毛玻璃圆角悬浮窗
+/// - 顶部深色胶囊搜索栏：放大镜 + 「搜索应用」占位符 + 右端 ••• 主菜单按钮
+/// - 底部简洁页码圆点（当前页白色大点，其余半透明小点），无玻璃药丸容器、无两侧箭头
+final class LaunchContainerView: NSView, NSTextFieldDelegate {
+    var onSearchChanged: ((String) -> Void)?
+    var onSearchSubmit: (() -> Void)?
+    /// ••• 按钮点击：参数为按钮在面板内容坐标系中的锚点矩形（用于弹出主菜单）
+    var onOpenMainMenu: ((NSRect) -> Void)?
+    var onEmptyBackgroundClick: (() -> Void)?
+    /// 右键空白处构建主菜单（由 AppDelegate 提供）
+    var buildMainMenu: (() -> NSMenu?)?
+
+    let gridView = AppGridView()
+    let searchField = NSTextField()
+    let folderOverlay = FolderOverlayView()
+    private var isFolderMode = false
+
+    // 全屏模式：不透明壁纸背景（盖住其他窗口，对齐参考）
+    private let wallpaperView = WallpaperBackgroundView()
+    // 窗口模式深色毛玻璃背景
+    private let windowBackground = NSVisualEffectView()
+    private let backgroundBorderLayer = CALayer()
+
+    // 搜索胶囊（深色半透明 + 细描边）
+    private let searchCapsule = NSVisualEffectView()
+    private let capsuleTintLayer = CALayer()
+    private let searchIcon = NSImageView()
+    private let clearButton = FirstClickButton()
+    private let menuButton = FirstClickButton()
+
+    private var pageDots: [NSButton] = []
+    private var isFullScreenMode = false
+    private var lastBlurWallpaper = true
+
+    // 统一手动拖拽浮空状态机（覆盖主网格与文件夹，零系统拖拽冲突）
+    private struct ActiveManualDrag {
+        let dragID: String
+        let isFolder: Bool
+        weak var sourceCell: AppIconCellView?
+        let grabOffset: NSPoint
+        let baseSize: NSSize
+        var startedInFolder: Bool
+        var hasExitedFolder: Bool
+    }
+    private let floatingDragView = NSImageView()
+    private var manualDrag: ActiveManualDrag?
+    private var dragEventMonitor: Any?
+
+    /// 搜索胶囊高度：对齐参考 LaunchOS（约 40pt）
+    private let capsuleHeight: CGFloat = 40
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupViews()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupViews() {
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        // 全屏模式壁纸背景（最底层）
+        addSubview(wallpaperView)
+
+        // 窗口模式背景（固定深色毛玻璃外观，确保浅色系统下白色文字依然清晰可读）
+        windowBackground.material = .hudWindow
+        windowBackground.blendingMode = .behindWindow
+        windowBackground.state = .active
+        windowBackground.appearance = NSAppearance(named: .darkAqua)
+        windowBackground.wantsLayer = true
+        windowBackground.layer?.cornerRadius = 26
+        windowBackground.layer?.cornerCurve = .continuous
+        windowBackground.layer?.masksToBounds = true
+        backgroundBorderLayer.cornerRadius = 26
+        backgroundBorderLayer.cornerCurve = .continuous
+        backgroundBorderLayer.borderWidth = 1
+        backgroundBorderLayer.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        windowBackground.layer?.addSublayer(backgroundBorderLayer)
+        addSubview(windowBackground)
+
+        // 主网格
+        gridView.onEmptyBackgroundClick = { [weak self] in
+            self?.onEmptyBackgroundClick?()
+        }
+        addSubview(gridView)
+
+        // 文件夹全屏视图（默认隐藏）
+        addSubview(folderOverlay)
+
+        // 搜索胶囊（纯视觉底层；控件全部挂在容器上，避免 NSVisualEffectView 拦截子视图事件）
+        searchCapsule.material = .hudWindow
+        searchCapsule.blendingMode = .behindWindow
+        searchCapsule.state = .active
+        searchCapsule.wantsLayer = true
+        searchCapsule.layer?.cornerRadius = capsuleHeight / 2
+        searchCapsule.layer?.cornerCurve = .continuous
+        searchCapsule.layer?.masksToBounds = true
+        capsuleTintLayer.cornerRadius = capsuleHeight / 2
+        capsuleTintLayer.cornerCurve = .continuous
+        capsuleTintLayer.backgroundColor = NSColor.black.withAlphaComponent(0.30).cgColor
+        capsuleTintLayer.borderWidth = 1
+        capsuleTintLayer.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        addSubview(searchCapsule)
+        searchCapsule.layer?.addSublayer(capsuleTintLayer)
+
+        searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "搜索")?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        searchIcon.imageScaling = .scaleProportionallyDown
+        searchIcon.contentTintColor = NSColor.white.withAlphaComponent(0.72)
+        addSubview(searchIcon)
+
+        searchField.isBordered = false
+        searchField.drawsBackground = false
+        searchField.focusRingType = .none
+        searchField.font = NSFont.systemFont(ofSize: 14, weight: .regular)
+        searchField.textColor = .white
+        searchField.delegate = self
+        addSubview(searchField)
+
+        clearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "清除搜索")
+        clearButton.isBordered = false
+        clearButton.contentTintColor = NSColor.white.withAlphaComponent(0.55)
+        clearButton.target = self
+        clearButton.action = #selector(handleClearSearch)
+        clearButton.isHidden = true
+        addSubview(clearButton)
+
+        menuButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "主菜单")?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+        menuButton.isBordered = false
+        menuButton.contentTintColor = NSColor.white.withAlphaComponent(0.92)
+        menuButton.toolTip = "主菜单"
+        menuButton.target = self
+        menuButton.action = #selector(handleMenuButton)
+        addSubview(menuButton)
+
+        applyAppearance(isFullScreen: false)
+        setupUnifiedManualDrag()
+    }
+
+    private func setupUnifiedManualDrag() {
+        floatingDragView.imageScaling = .scaleProportionallyUpOrDown
+        floatingDragView.wantsLayer = true
+        floatingDragView.layer?.shadowColor = NSColor.black.cgColor
+        floatingDragView.layer?.shadowOpacity = 0.42
+        floatingDragView.layer?.shadowRadius = 16
+        floatingDragView.layer?.shadowOffset = CGSize(width: 0, height: -8)
+        floatingDragView.isHidden = true
+        addSubview(floatingDragView)
+
+        gridView.onBeginCellDrag = { [weak self] cell, event in
+            self?.beginManualDrag(from: cell, event: event, inFolder: false)
+        }
+        gridView.onUpdateCellDrag = { [weak self] event in
+            self?.updateManualDrag(event: event)
+        }
+        gridView.onEndCellDrag = { [weak self] event in
+            self?.endManualDrag(event: event)
+        }
+
+        folderOverlay.grid.onBeginCellDrag = { [weak self] cell, event in
+            self?.beginManualDrag(from: cell, event: event, inFolder: true)
+        }
+        folderOverlay.grid.onUpdateCellDrag = { [weak self] event in
+            self?.updateManualDrag(event: event)
+        }
+        folderOverlay.grid.onEndCellDrag = { [weak self] event in
+            self?.endManualDrag(event: event)
+        }
+    }
+
+    private func beginManualDrag(from cell: AppIconCellView, event: NSEvent, inFolder: Bool) {
+        cancelManualDrag()
+        let iconWinRect = cell.iconFrameInWindow
+        let winPt = event.locationInWindow
+        let grabOffset = NSPoint(x: winPt.x - iconWinRect.midX, y: winPt.y - iconWinRect.midY)
+
+        manualDrag = ActiveManualDrag(
+            dragID: cell.item.id,
+            isFolder: cell.item.isFolder,
+            sourceCell: cell,
+            grabOffset: grabOffset,
+            baseSize: iconWinRect.size,
+            startedInFolder: inFolder,
+            hasExitedFolder: false
+        )
+
+        cell.setGhostHidden(true)
+
+        let localRect = convert(iconWinRect, from: nil)
+        let liftedSize = NSSize(width: localRect.width * 1.12, height: localRect.height * 1.12)
+        floatingDragView.image = cell.currentIconImage
+        floatingDragView.alphaValue = 1.0
+        floatingDragView.frame = NSRect(
+            x: localRect.midX - liftedSize.width / 2,
+            y: localRect.midY - liftedSize.height / 2,
+            width: liftedSize.width,
+            height: liftedSize.height
+        )
+        // 确保浮空图标始终处于最顶层（高于主网格、文件夹遮罩、搜索栏）
+        floatingDragView.removeFromSuperview()
+        addSubview(floatingDragView)
+        floatingDragView.isHidden = false
+
+        if let fLayer = floatingDragView.layer {
+            let pop = CABasicAnimation(keyPath: "transform.scale")
+            pop.fromValue = 0.89
+            pop.toValue = 1.0
+            pop.duration = 0.14
+            pop.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            fLayer.add(pop, forKey: "dragLift")
+        }
+
+        // 用窗口级 local monitor 接管拖拽全生命周期：
+        // 即使从文件夹拖出时 folderOverlay 被隐藏或 cell 被重建，也绝不会丢失 mouseDragged / mouseUp 导致卡死
+        dragEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] ev in
+            guard let self = self, self.manualDrag != nil else { return ev }
+            switch ev.type {
+            case .leftMouseDragged:
+                self.updateManualDrag(event: ev)
+                return nil
+            case .leftMouseUp:
+                self.endManualDrag(event: ev)
+                return ev
+            case .keyDown where ev.keyCode == 53: // Esc 取消拖拽
+                self.cancelManualDrag()
+                return nil
+            default:
+                return ev
+            }
+        }
+    }
+
+    private func removeDragEventMonitor() {
+        if let monitor = dragEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            dragEventMonitor = nil
+        }
+    }
+
+    func cancelManualDrag() {
+        removeDragEventMonitor()
+        guard let drag = manualDrag else { return }
+        manualDrag = nil
+        gridView.cancelManualDrag()
+        folderOverlay.grid.cancelManualDrag()
+        folderOverlay.updateDragOutsideHint(false)
+        floatingDragView.isHidden = true
+        floatingDragView.image = nil
+        drag.sourceCell?.setGhostHidden(false)
+    }
+
+    deinit {
+        removeDragEventMonitor()
+    }
+
+    private func updateManualDrag(event: NSEvent) {
+        guard var drag = manualDrag else { return }
+        let winPt = event.locationInWindow
+        let centerWin = NSPoint(x: winPt.x - drag.grabOffset.x, y: winPt.y - drag.grabOffset.y)
+        let centerLocal = convert(centerWin, from: nil)
+        let w = floatingDragView.frame.width
+        let h = floatingDragView.frame.height
+        floatingDragView.frame = NSRect(x: centerLocal.x - w / 2, y: centerLocal.y - h / 2, width: w, height: h)
+
+        if drag.startedInFolder && !drag.hasExitedFolder {
+            let expanded = folderOverlay.containerFrameInWindow.insetBy(dx: -16, dy: -16)
+            if expanded.contains(winPt) {
+                folderOverlay.updateDragOutsideHint(false)
+                folderOverlay.grid.updateManualDrag(dragID: drag.dragID, isFolder: drag.isFolder, windowPoint: centerWin)
+            } else {
+                // 拖出文件夹容器外：立即淡出文件夹露出主网格，同一个浮空图标无缝交给主网格接管
+                drag.hasExitedFolder = true
+                manualDrag = drag
+                folderOverlay.updateDragOutsideHint(false)
+                folderOverlay.grid.cancelManualDrag()
+                folderOverlay.onExitForDragOut?(drag.dragID)
+                gridView.updateManualDrag(dragID: drag.dragID, isFolder: drag.isFolder, windowPoint: centerWin)
+            }
+            return
+        }
+
+        gridView.updateManualDrag(dragID: drag.dragID, isFolder: drag.isFolder, windowPoint: centerWin)
+    }
+
+    private func endManualDrag(event: NSEvent) {
+        removeDragEventMonitor()
+        guard let drag = manualDrag else { return }
+        manualDrag = nil
+
+        let winPt = event.locationInWindow
+        let centerWin = NSPoint(x: winPt.x - drag.grabOffset.x, y: winPt.y - drag.grabOffset.y)
+
+        let targetGrid = (drag.startedInFolder && !drag.hasExitedFolder) ? folderOverlay.grid : gridView
+        let (destWinRect, gridCommit) = targetGrid.finishManualDrag(
+            dragID: drag.dragID,
+            isFolder: drag.isFolder,
+            windowPoint: centerWin
+        )
+
+        // 若从文件夹拖出后松手在主网格有效槽位之外，兜底把该应用移出文件夹放回主网格
+        let commit: () -> Void
+        if drag.startedInFolder && drag.hasExitedFolder && destWinRect == nil {
+            commit = { [weak self] in
+                self?.folderOverlay.onDropOutside?(drag.dragID)
+            }
+        } else {
+            commit = gridCommit
+        }
+
+        let finalLocalRect: NSRect
+        if let destWinRect {
+            finalLocalRect = convert(destWinRect, from: nil)
+        } else if let src = drag.sourceCell {
+            finalLocalRect = convert(src.iconFrameInWindow, from: nil)
+        } else {
+            finalLocalRect = floatingDragView.frame
+        }
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            floatingDragView.animator().frame = finalLocalRect
+        }, completionHandler: { [weak self] in
+            self?.floatingDragView.isHidden = true
+            self?.floatingDragView.image = nil
+            drag.sourceCell?.setGhostHidden(false)
+            commit()
+        })
+    }
+
+    /// 进入文件夹视图：隐藏搜索栏控件与页码圆点，主网格柔和缩放退隐，平滑展开文件夹玻璃容器
+    func enterFolderMode(_ folder: AppItem, animated: Bool = true) {
+        let wasFolderMode = isFolderMode
+        isFolderMode = true
+        searchCapsule.isHidden = true
+        searchIcon.isHidden = true
+        searchField.isHidden = true
+        clearButton.isHidden = true
+        menuButton.isHidden = true
+        pageDots.forEach { $0.isHidden = true }
+
+        if animated && !wasFolderMode {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                gridView.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                guard let self = self, self.isFolderMode else { return }
+                self.gridView.isHidden = true
+                self.gridView.alphaValue = 1.0
+            })
+        } else {
+            gridView.isHidden = true
+            gridView.alphaValue = 1.0
+        }
+
+        folderOverlay.present(folder, animated: animated)
+        needsLayout = true
+    }
+
+    func exitFolderMode(animated: Bool = true) {
+        guard isFolderMode else { return }
+        isFolderMode = false
+
+        // 立刻露出主网格与顶部搜索栏（与文件夹淡出并发进行），
+        // 保证从文件夹拖出图标的瞬间即可看到主网格并实时挤位
+        searchCapsule.isHidden = false
+        searchIcon.isHidden = false
+        searchField.isHidden = false
+        clearButton.isHidden = searchField.stringValue.isEmpty
+        menuButton.isHidden = false
+        pageDots.forEach { $0.isHidden = false }
+        gridView.isHidden = false
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+
+        if animated {
+            gridView.alphaValue = 0.0
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                self.gridView.animator().alphaValue = 1.0
+            }
+        } else {
+            gridView.alphaValue = 1.0
+        }
+
+        folderOverlay.dismiss(animated: animated, completion: nil)
+    }
+
+    func applyAppearance(isFullScreen: Bool, blurWallpaper: Bool = true) {
+        isFullScreenMode = isFullScreen
+        lastBlurWallpaper = blurWallpaper
+        wallpaperView.isHidden = !isFullScreen
+        // 全屏只混合当前壁纸，避免透出桌面上其他窗口的颜色。
+        searchCapsule.blendingMode = isFullScreen ? .withinWindow : .behindWindow
+        searchCapsule.material = isFullScreen ? .headerView : .hudWindow
+        searchCapsule.appearance = isFullScreen ? NSAppearance(named: .darkAqua) : nil
+        capsuleTintLayer.backgroundColor = NSColor.black.withAlphaComponent(isFullScreen ? 0.06 : 0.30).cgColor
+        capsuleTintLayer.borderWidth = isFullScreen ? 0.5 : 1
+        capsuleTintLayer.borderColor = NSColor.white.withAlphaComponent(isFullScreen ? 0.28 : 0.20).cgColor
+        if isFullScreen {
+            wallpaperView.refresh(blur: blurWallpaper)
+        }
+        windowBackground.isHidden = isFullScreen
+        updatePlaceholder()
+        applyDotAppearance()
+        needsLayout = true
+    }
+
+    private func updatePlaceholder() {
+        searchField.placeholderAttributedString = NSAttributedString(
+            string: "搜索应用",
+            attributes: [
+                .foregroundColor: NSColor.white.withAlphaComponent(0.55),
+                .font: NSFont.systemFont(ofSize: 14, weight: .regular)
+            ]
+        )
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance(isFullScreen: isFullScreenMode, blurWallpaper: lastBlurWallpaper)
+    }
+
+    override func layout() {
+        super.layout()
+        let b = bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        if isFullScreenMode {
+            wallpaperView.frame = b
+            wallpaperView.syncLayers()
+        } else {
+            windowBackground.frame = b
+            backgroundBorderLayer.frame = b.insetBy(dx: 0.5, dy: 0.5)
+        }
+
+        folderOverlay.frame = b
+        if isFolderMode { return }
+
+        // 顶部搜索胶囊（对齐参考：窄胶囊、居中、贴近顶部）
+        let searchW: CGFloat = isFullScreenMode
+            ? min(320, max(224, b.width * 0.125))
+            : min(b.width - 120, 300)
+        let topMargin: CGFloat = isFullScreenMode ? 46 : 18
+        searchCapsule.frame = NSRect(
+            x: (b.width - searchW) / 2,
+            y: b.height - topMargin - capsuleHeight,
+            width: searchW,
+            height: capsuleHeight
+        )
+        capsuleTintLayer.frame = searchCapsule.bounds
+
+        // 搜索胶囊内控件（控件挂在容器上，坐标 = 胶囊原点 + 内部偏移）
+        let cap = searchCapsule.frame
+        let iconSize: CGFloat = 16
+        let iconY = cap.minY + (capsuleHeight - iconSize) / 2
+        searchIcon.frame = NSRect(x: cap.minX + 13, y: iconY, width: iconSize, height: iconSize)
+
+        let menuW: CGFloat = 19
+        menuButton.frame = NSRect(x: cap.minX + searchW - menuW - 10, y: cap.minY + (capsuleHeight - menuW) / 2, width: menuW, height: menuW)
+
+        let clearW: CGFloat = 17
+        clearButton.frame = NSRect(x: menuButton.frame.minX - clearW - 6, y: cap.minY + (capsuleHeight - clearW) / 2, width: clearW, height: clearW)
+
+        let fieldLeft = cap.minX + 37
+        let fieldRight = (clearButton.isHidden ? menuButton.frame.minX : clearButton.frame.minX) - 6
+        searchField.frame = NSRect(x: fieldLeft, y: cap.minY + (capsuleHeight - 22) / 2, width: max(40, fieldRight - fieldLeft), height: 22)
+
+        // 主网格（对齐参考：左右留白更宽，底部为页码点与程序坞留出空间）
+        // 网格左右各有 12 pt 内边距，七列时每列占屏宽的 1/8。
+        let sideMargin: CGFloat = isFullScreenMode ? max(0, b.width / 16 - 12) : 36
+        let gridTop = searchCapsule.frame.minY - (isFullScreenMode ? 25 : 14)
+        let gridBottom: CGFloat = isFullScreenMode ? 122 : 44
+        gridView.frame = NSRect(
+            x: sideMargin,
+            y: gridBottom,
+            width: max(200, b.width - sideMargin * 2),
+            height: max(120, gridTop - gridBottom)
+        )
+
+        layoutPageDots()
+    }
+
+    // MARK: - 页码圆点（简洁样式，无容器）
+
+    func updatePageDots(current: Int, total: Int) {
+        pageDots.forEach { $0.removeFromSuperview() }
+        pageDots.removeAll()
+        guard total > 1 else {
+            needsLayout = true
+            return
+        }
+        for idx in 0..<total {
+            let dot = FirstClickButton()
+            dot.title = ""
+            dot.isBordered = false
+            dot.wantsLayer = true
+            dot.isHidden = isFolderMode
+            dot.tag = idx
+            dot.target = self
+            dot.action = #selector(handleDotClick(_:))
+            addSubview(dot)
+            pageDots.append(dot)
+        }
+        applyDotAppearance()
+        needsLayout = true
+    }
+
+    private func applyDotAppearance() {
+        for (idx, dot) in pageDots.enumerated() {
+            let active = idx == gridView.currentPage
+            dot.layer?.cornerRadius = active ? 4 : 3
+            dot.layer?.backgroundColor = NSColor.white.withAlphaComponent(active ? 0.95 : 0.32).cgColor
+        }
+    }
+
+    private func layoutPageDots() {
+        let count = pageDots.count
+        guard count > 0 else { return }
+        let activeSize: CGFloat = 8
+        let normalSize: CGFloat = 6
+        let spacing: CGFloat = 13
+        let totalW = CGFloat(count - 1) * ((activeSize + normalSize) / 2 + spacing) + activeSize
+        let y: CGFloat = isFullScreenMode ? 96 : 16
+        var x = (bounds.width - totalW) / 2
+        for (idx, dot) in pageDots.enumerated() {
+            let s = idx == gridView.currentPage ? activeSize : normalSize
+            dot.frame = NSRect(x: x, y: y, width: s, height: s)
+            x += s + spacing
+        }
+    }
+
+    // MARK: - 搜索交互
+
+    func focusSearch(clear: Bool = false) {
+        if clear {
+            searchField.stringValue = ""
+            clearButton.isHidden = true
+            onSearchChanged?("")
+        }
+        window?.makeFirstResponder(searchField)
+    }
+
+    func appendSearchText(_ text: String) {
+        if window?.firstResponder !== searchField.currentEditor() {
+            window?.makeFirstResponder(searchField)
+        }
+        searchField.stringValue += text
+        clearButton.isHidden = searchField.stringValue.isEmpty
+        onSearchChanged?(searchField.stringValue)
+        needsLayout = true
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        let text = searchField.stringValue
+        clearButton.isHidden = text.isEmpty
+        onSearchChanged?(text)
+        needsLayout = true
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            onSearchSubmit?()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveLeft(_:)) && searchField.stringValue.isEmpty {
+            gridView.previousPage()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveRight(_:)) && searchField.stringValue.isEmpty {
+            gridView.nextPage()
+            return true
+        }
+        return false
+    }
+
+    // MARK: - 鼠标与右键菜单
+
+    override func mouseDown(with event: NSEvent) {
+        // 只有左键点击空白区域才触发关闭；右键交给 contextual menu
+        guard event.buttonNumber == 0 else { return }
+        onEmptyBackgroundClick?()
+    }
+
+    /// 面板失焦后第一次点击也要生效（启动台类浮窗的标准行为）
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        buildMainMenu?()
+    }
+
+    @objc private func handleClearSearch() {
+        focusSearch(clear: true)
+    }
+
+    @objc private func handleMenuButton() {
+        menuButton.contentTintColor = NSColor.white.withAlphaComponent(0.92)
+        guard let content = window?.contentView else { return }
+        let anchor = menuButton.convert(menuButton.bounds, to: content)
+        onOpenMainMenu?(anchor)
+    }
+
+    @objc private func handleDotClick(_ sender: NSButton) {
+        gridView.goToPage(sender.tag, animated: true)
+    }
+}
+
+/// 首击即响应的按钮：面板失焦后第一次点击也直接触发 action，
+/// 不会被「激活窗口」吞掉（启动台类浮窗的标准行为）。
+final class FirstClickButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}

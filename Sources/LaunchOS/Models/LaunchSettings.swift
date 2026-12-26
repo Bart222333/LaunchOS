@@ -1,0 +1,55 @@
+import Foundation
+
+/// 显示模式
+enum DisplayMode: String, Codable, CaseIterable {
+    case window
+    case fullScreen
+
+    var title: String {
+        switch self {
+        case .window: return "窗口模式"
+        case .fullScreen: return "全屏模式"
+        }
+    }
+}
+
+/// 排序方式（阶段 1 默认按布局顺序，阶段 2 扩展使用频率排序）
+enum SortMode: String, Codable, CaseIterable {
+    case custom
+    case name
+    case frequency
+
+    var title: String {
+        switch self {
+        case .custom: return "自定义"
+        case .name: return "按名称"
+        case .frequency: return "按使用频率"
+        }
+    }
+}
+
+/// 启动台本地配置
+struct LaunchSettings: Codable, Equatable {
+    var displayMode: DisplayMode = .fullScreen
+    var columns: Int = 7
+    var rows: Int = 5
+    var iconSize: Double = 120
+    var showMenuBarIcon: Bool = true
+    var preventClickEmptyDismiss: Bool = false
+    var showHiddenApps: Bool = false
+    var blurWallpaper: Bool = true
+    var enableTrackpadPinch: Bool = true
+    var sortMode: SortMode = .custom
+    var hotKeyCode: UInt32 = 118          // 默认 F4 (kVK_F4)
+    var hotKeyModifiers: UInt32 = 0       // 无修饰键
+
+    var itemsPerPage: Int {
+        max(1, columns * rows)
+    }
+
+    mutating func clamp() {
+        columns = min(max(columns, 5), 10)
+        rows = min(max(rows, 4), 7)
+        iconSize = min(max(iconSize, 52), 160)
+    }
+}
