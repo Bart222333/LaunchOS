@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         showPanel()
         reloadApps(resetPage: cachedApps.isEmpty)
+        UpdateChecker.shared.checkInBackgroundIfNeeded()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -73,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(NSMenuItem(title: "关于 LaunchOS", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: "检查更新…", action: #selector(handleCheckForUpdates), keyEquivalent: ""))
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ","))
         appMenu.addItem(NSMenuItem(title: "刷新应用列表", action: #selector(handleRefreshApps), keyEquivalent: "r"))
@@ -249,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             menu.addItem(NSMenuItem(title: modeTitle, action: #selector(toggleDisplayMode), keyEquivalent: ""))
             menu.addItem(NSMenuItem(title: "刷新应用列表", action: #selector(handleRefreshApps), keyEquivalent: ""))
             menu.addItem(.separator())
+            menu.addItem(NSMenuItem(title: "检查更新…", action: #selector(handleCheckForUpdates), keyEquivalent: ""))
             menu.addItem(NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ","))
             menu.addItem(NSMenuItem(title: "退出 LaunchOS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
             statusItem?.menu = menu
@@ -762,6 +765,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         aboutItem.target = NSApp
         menu.addItem(aboutItem)
 
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(handleCheckForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         let quitItem = NSMenuItem(title: "退出 LaunchOS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.target = NSApp
         menu.addItem(quitItem)
@@ -978,6 +985,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func handleRefreshApps() {
         reloadApps(resetPage: false)
+    }
+
+    @objc private func handleCheckForUpdates() {
+        UpdateChecker.shared.check(interactive: true)
     }
 
     @objc private func openSettings() {

@@ -87,8 +87,13 @@ package_bundle() {
 </plist>
 EOF
 
-    echo "==> ad-hoc 签名 $(basename "$app_bundle")..."
-    codesign --force --deep --sign - "$app_bundle"
+    if [ -x "$HOME/.config/codesigning/sign-local.sh" ]; then
+        echo "==> 固定本地证书签名 $(basename "$app_bundle")..."
+        "$HOME/.config/codesigning/sign-local.sh" "$app_bundle"
+    else
+        echo "==> ad-hoc 签名 $(basename "$app_bundle")..."
+        codesign --force --deep --sign - "$app_bundle"
+    fi
     echo "==> 完成：$app_bundle"
 }
 

@@ -105,7 +105,7 @@ final class SettingsWindowController: NSWindowController {
         trackpadPinchCheck.action = #selector(handleTogglesChanged)
         grid.addRow(with: [NSGridCell.emptyContentView, trackpadPinchCheck])
 
-        let hintLabel = NSTextField(labelWithString: "快捷键：F4 唤起 / 收起  ·  数据目录：Application Support/local.bart222.LaunchOS")
+        let hintLabel = NSTextField(labelWithString: "v\(UpdateChecker.shared.currentVersion)  ·  快捷键：F4 唤起 / 收起  ·  数据目录：Application Support/local.bart222.LaunchOS")
         hintLabel.font = NSFont.systemFont(ofSize: 11)
         hintLabel.textColor = .tertiaryLabelColor
         hintLabel.lineBreakMode = .byTruncatingMiddle
@@ -116,6 +116,10 @@ final class SettingsWindowController: NSWindowController {
         resetHiddenButton.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(resetHiddenButton)
 
+        let checkUpdateButton = NSButton(title: "检查更新…", target: self, action: #selector(handleCheckForUpdates))
+        checkUpdateButton.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(checkUpdateButton)
+
         grid.column(at: 0).xPlacement = .trailing
 
         NSLayoutConstraint.activate([
@@ -125,6 +129,9 @@ final class SettingsWindowController: NSWindowController {
 
             resetHiddenButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
             resetHiddenButton.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -14),
+
+            checkUpdateButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            checkUpdateButton.centerYAnchor.constraint(equalTo: resetHiddenButton.centerYAnchor),
 
             hintLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
             hintLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
@@ -192,5 +199,9 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func handleResetHidden() {
         onResetHidden?()
+    }
+
+    @objc private func handleCheckForUpdates() {
+        UpdateChecker.shared.check(interactive: true)
     }
 }
