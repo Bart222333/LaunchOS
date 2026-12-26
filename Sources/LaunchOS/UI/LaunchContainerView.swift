@@ -5,7 +5,7 @@ import AppKit
 /// - 窗口模式：深色毛玻璃圆角悬浮窗
 /// - 顶部深色胶囊搜索栏：放大镜 + 「搜索应用」占位符 + 右端 ••• 主菜单按钮
 /// - 底部简洁页码圆点（当前页白色大点，其余半透明小点），无玻璃药丸容器、无两侧箭头
-final class LaunchContainerView: NSView, NSTextFieldDelegate {
+final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
     var onSearchChanged: ((String) -> Void)?
     var onSearchSubmit: (() -> Void)?
     /// ••• 按钮点击：参数为按钮在面板内容坐标系中的锚点矩形（用于弹出主菜单）
@@ -13,6 +13,8 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate {
     var onEmptyBackgroundClick: (() -> Void)?
     /// 右键空白处构建主菜单（由 AppDelegate 提供）
     var buildMainMenu: (() -> NSMenu?)?
+    /// 拖拽取消或交接给系统拖放（如 Dock）时的清理回调
+    var onDragCancelledOrHandedOff: (() -> Void)?
 
     let gridView = AppGridView()
     let searchField = NSTextField()
@@ -36,10 +38,12 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate {
     private var isFullScreenMode = false
     private var lastBlurWallpaper = true
 
-    // 统一手动拖拽浮空状态机（覆盖主网格与文件夹，零系统拖拽冲突）
+    // 统一手动拖拽浮空状态机（覆盖主网格与文件夹，零系统拖拽冲突；拖入 Dock 区时无缝交接系统拖放）
     private struct ActiveManualDrag {
         let dragID: String
         let isFolder: Bool
+        let itemURL: URL
+        let iconImage: NSImage?
         weak var sourceCell: AppIconCellView?
         let grabOffset: NSPoint
         let baseSize: NSSize
@@ -185,6 +189,8 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate {
         manualDrag = ActiveManualDrag(
             dragID: cell.item.id,
             isFolder: cell.item.isFolder,
+            itemURL: cell.item.url,
+            iconImage: cell.currentIconImage,
             sourceCell: cell,
             grabOffset: grabOffset,
             baseSize: iconWinRect.size,
@@ -255,10 +261,57 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate {
         floatingDragView.isHidden = true
         floatingDragView.image = nil
         drag.sourceCell?.setGhostHidden(false)
+        onDragCancelledOrHandedOff?()
     }
 
     deinit {
         removeDragEventMonitor()
+    }
+
+    // MARK: - 外部系统拖放交接（拖到程序坞 / 桌面）
+
+    private func shouldHandoffToSystemDrag(winPoint: NSPoint) -> Bool {
+        guard let win = window, let screen = win.screen else { return false }
+        let localPt = convert(winPoint, from: nil)
+        if !isFullScreenMode {
+            // 窗口模式：拖出窗口外 8pt 即交接给系统拖放（可拖到 Dock 或桌面）
+            return !bounds.insetBy(dx: -8, dy: -8).contains(localPt)
+        }
+        // 全屏模式：进入 Dock 所在屏幕边缘区域时交接给系统拖放
+        let screenPt = win.convertPoint(toScreen: winPoint)
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let bottomDock = vf.minY - sf.minY
+        let leftDock = vf.minX - sf.minX
+        let rightDock = sf.maxX - vf.maxX
+
+        if leftDock > 24 && screenPt.x <= sf.minX + leftDock + 10 {
+            return true
+        }
+        if rightDock > 24 && screenPt.x >= sf.maxX - rightDock - 10 {
+            return true
+        }
+        // 默认/自动隐藏 Dock 位于底部：主网格底边在 y=122，低于 y=86（或高于实际 Dock 顶边 10pt）时触发交接
+        let bottomTrigger = max(86, bottomDock + 10)
+        return screenPt.y <= sf.minY + bottomTrigger
+    }
+
+    private func handoffDragToSystem(_ drag: ActiveManualDrag, event: NSEvent) {
+        guard FileManager.default.fileExists(atPath: drag.itemURL.path) else { return }
+        let currentFrame = floatingDragView.frame
+        let image = drag.iconImage ?? NSWorkspace.shared.icon(forFile: drag.itemURL.path)
+
+        // 清理内部拖拽状态与监听器，防止与系统 NSDraggingSession 抢事件
+        cancelManualDrag()
+
+        let draggingItem = NSDraggingItem(pasteboardWriter: drag.itemURL as NSURL)
+        draggingItem.setDraggingFrame(currentFrame, contents: image)
+        let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = false
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .outsideApplication ? [.copy, .link, .generic] : []
     }
 
     private func updateManualDrag(event: NSEvent) {
@@ -269,6 +322,13 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate {
         let w = floatingDragView.frame.width
         let h = floatingDragView.frame.height
         floatingDragView.frame = NSRect(x: centerLocal.x - w / 2, y: centerLocal.y - h / 2, width: w, height: h)
+
+        // 普通应用图标拖入屏幕 Dock 区域（或窗口模式下拖出窗口边界）时，无缝交接给系统 NSDraggingSession，
+        // 让程序坞像原生 Launchpad 一样自动张开空位接收固定。
+        if !drag.isFolder && shouldHandoffToSystemDrag(winPoint: winPt) {
+            handoffDragToSystem(drag, event: event)
+            return
+        }
 
         if drag.startedInFolder && !drag.hasExitedFolder {
             let expanded = folderOverlay.containerFrameInWindow.insetBy(dx: -16, dy: -16)

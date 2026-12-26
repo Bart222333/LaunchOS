@@ -7,6 +7,7 @@ final class AppIconCellView: NSView {
 
     var onLaunch: ((AppItem) -> Void)?
     var onRevealInFinder: ((AppItem) -> Void)?
+    var onAddToDock: ((AppItem) -> Void)?
     var onToggleHidden: ((AppItem) -> Void)?
     var onRenameFolder: ((AppItem) -> Void)?
     var onDissolveFolder: ((AppItem) -> Void)?
@@ -266,6 +267,10 @@ final class AppIconCellView: NSView {
             revealItem.target = self
             menu.addItem(revealItem)
 
+            let addToDockItem = NSMenuItem(title: "添加到程序坞", action: #selector(handleAddToDock), keyEquivalent: "")
+            addToDockItem.target = self
+            menu.addItem(addToDockItem)
+
             menu.addItem(.separator())
 
             let hideTitle = isHiddenApp ? "取消隐藏" : "隐藏此应用"
@@ -279,6 +284,7 @@ final class AppIconCellView: NSView {
 
     @objc private func handleOpen() { onLaunch?(item) }
     @objc private func handleReveal() { onRevealInFinder?(item) }
+    @objc private func handleAddToDock() { onAddToDock?(item) }
     @objc private func handleToggleHidden() { onToggleHidden?(item) }
     @objc private func handleRenameFolder() { onRenameFolder?(item) }
     @objc private func handleDissolveFolder() { onDissolveFolder?(item) }

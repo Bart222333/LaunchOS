@@ -149,6 +149,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         containerView.folderOverlay.grid.onRevealInFinder = { item in
             NSWorkspace.shared.activateFileViewerSelecting([item.url])
         }
+        containerView.folderOverlay.grid.onAddToDock = { [weak self] item in
+            self?.addAppToDock(item)
+        }
         containerView.folderOverlay.grid.onToggleHidden = { [weak self] item in
             self?.toggleHidden(item)
         }
@@ -188,12 +191,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.hidePanel()
             }
         }
+        containerView.onDragCancelledOrHandedOff = { [weak self] in
+            self?.draggingOutOfFolderID = nil
+        }
 
         containerView.gridView.onLaunch = { [weak self] item in
             self?.launchApp(item)
         }
         containerView.gridView.onRevealInFinder = { item in
             NSWorkspace.shared.activateFileViewerSelecting([item.url])
+        }
+        containerView.gridView.onAddToDock = { [weak self] item in
+            self?.addAppToDock(item)
         }
         containerView.gridView.onToggleHidden = { [weak self] item in
             self?.toggleHidden(item)
@@ -896,6 +905,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func closeFolder(animated: Bool = true) {
         currentFolder = nil
         containerView.exitFolderMode(animated: animated)
+    }
+
+    /// 将应用固定到 macOS 程序坞（若已存在则不重复添加）
+    private func addAppToDock(_ item: AppItem) {
+        guard !item.isFolder else { return }
+        let appURL = item.url.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: appURL.path) else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let targetPath = appURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            if let existing = CFPreferencesCopyAppValue("persistent-apps" as CFString, "com.apple.dock" as CFString) as? [[String: Any]] {
+                let alreadyInDock = existing.contains { entry in
+                    guard let tileData = entry["tile-data"] as? [String: Any],
+                          let fileData = tileData["file-data"] as? [String: Any],
+                          let rawURL = fileData["_CFURLString"] as? String else { return false }
+                    let path = (URL(string: rawURL)?.path ?? rawURL)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        .lowercased()
+                    return path == targetPath
+                }
+                if alreadyInDock { return }
+            }
+
+            let urlString = appURL.absoluteString.hasSuffix("/") ? appURL.absoluteString : (appURL.absoluteString + "/")
+            let escaped = urlString
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "'", with: "&apos;")
+            let tileDictXML = "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>\(escaped)</string><key>_CFURLStringType</key><integer>15</integer></dict></dict></dict>"
+
+            let addProc = Process()
+            addProc.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+            addProc.arguments = ["write", "com.apple.dock", "persistent-apps", "-array-add", tileDictXML]
+            try? addProc.run()
+            addProc.waitUntilExit()
+            guard addProc.terminationStatus == 0 else { return }
+
+            let killProc = Process()
+            killProc.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            killProc.arguments = ["Dock"]
+            try? killProc.run()
+            killProc.waitUntilExit()
+        }
     }
 
     private func toggleHidden(_ item: AppItem) {

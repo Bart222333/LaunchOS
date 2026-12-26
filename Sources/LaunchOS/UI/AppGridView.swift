@@ -6,6 +6,7 @@ import AppKit
 final class AppGridView: NSView {
     var onLaunch: ((AppItem) -> Void)?
     var onRevealInFinder: ((AppItem) -> Void)?
+    var onAddToDock: ((AppItem) -> Void)?
     var onToggleHidden: ((AppItem) -> Void)?
     var onDropApp: ((String, AppItem) -> Void)?
     var onMergeToNewFolder: ((String, String) -> Void)?
@@ -188,6 +189,7 @@ final class AppGridView: NSView {
             )
             cell.onLaunch = onLaunch
             cell.onRevealInFinder = onRevealInFinder
+            cell.onAddToDock = onAddToDock
             cell.onToggleHidden = onToggleHidden
             cell.onRenameFolder = onRenameFolder
             cell.onDissolveFolder = onDissolveFolder
