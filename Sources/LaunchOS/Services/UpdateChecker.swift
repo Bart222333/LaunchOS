@@ -106,8 +106,16 @@ final class UpdateChecker {
     }
 
     private func compareSemver(_ a: String, _ b: String) -> Int {
-        let pa = a.split(separator: ".").map { Int($0) ?? 0 }
-        let pb = b.split(separator: ".").map { Int($0) ?? 0 }
+        func normalize(_ raw: String) -> [Int] {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
+            let core = s.split(separator: "-", maxSplits: 1).first.map(String.init) ?? s
+            var parts = core.split(separator: ".").map { Int($0) ?? 0 }
+            while parts.count > 1 && parts.last == 0 { parts.removeLast() }
+            return parts.isEmpty ? [0] : parts
+        }
+        let pa = normalize(a)
+        let pb = normalize(b)
         let count = max(pa.count, pb.count)
         for i in 0..<count {
             let va = i < pa.count ? pa[i] : 0

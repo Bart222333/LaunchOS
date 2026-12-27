@@ -9,12 +9,7 @@ final class PersistenceStore {
     let layoutURL: URL
     let appsCacheURL: URL
 
-    private let encoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return e
-    }()
-    private let decoder = JSONDecoder()
+    private let ioQueue = DispatchQueue(label: "local.bart222.LaunchOS.persistence", qos: .utility)
 
     private init() {
         let fm = FileManager.default
@@ -26,9 +21,15 @@ final class PersistenceStore {
         try? fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
     }
 
+    private static func makeEncoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return e
+    }
+
     func loadSettings() -> LaunchSettings {
         guard let data = try? Data(contentsOf: settingsURL),
-              var decoded = try? decoder.decode(LaunchSettings.self, from: data) else {
+              var decoded = try? JSONDecoder().decode(LaunchSettings.self, from: data) else {
             return LaunchSettings()
         }
         decoded.clamp()
@@ -38,34 +39,34 @@ final class PersistenceStore {
     func saveSettings(_ settings: LaunchSettings) {
         var copy = settings
         copy.clamp()
-        guard let data = try? encoder.encode(copy) else { return }
+        guard let data = try? Self.makeEncoder().encode(copy) else { return }
         try? data.write(to: settingsURL, options: .atomic)
     }
 
     func loadLayout() -> LaunchLayout {
         guard let data = try? Data(contentsOf: layoutURL),
-              let decoded = try? decoder.decode(LaunchLayout.self, from: data) else {
+              let decoded = try? JSONDecoder().decode(LaunchLayout.self, from: data) else {
             return LaunchLayout()
         }
         return decoded
     }
 
     func saveLayout(_ layout: LaunchLayout) {
-        guard let data = try? encoder.encode(layout) else { return }
+        guard let data = try? Self.makeEncoder().encode(layout) else { return }
         try? data.write(to: layoutURL, options: .atomic)
     }
 
     func loadAppsCache() -> [AppItem] {
         guard let data = try? Data(contentsOf: appsCacheURL),
-              let decoded = try? decoder.decode([AppItem].self, from: data) else {
+              let decoded = try? JSONDecoder().decode([AppItem].self, from: data) else {
             return []
         }
         return decoded
     }
 
     func saveAppsCache(_ apps: [AppItem]) {
-        DispatchQueue.global(qos: .utility).async { [encoder, appsCacheURL] in
-            guard let data = try? encoder.encode(apps) else { return }
+        ioQueue.async { [appsCacheURL] in
+            guard let data = try? Self.makeEncoder().encode(apps) else { return }
             try? data.write(to: appsCacheURL, options: .atomic)
         }
     }

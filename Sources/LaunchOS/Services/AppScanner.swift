@@ -219,10 +219,20 @@ final class AppScanner {
 
     // MARK: - 异步 LRU 高清图标缓存
 
+    private func bundleModificationStamp(forPath path: String) -> Int {
+        Int((try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0)
+    }
+
     private func cacheKey(path: String, pixelSize: Int) -> NSString {
-        // 统一按 256 / 128 分桶缓存，避免图标大小微调时缓存抖动
+        // 统一按 256 / 128 分桶缓存并携带 mtime，应用覆盖安装/换图标后内存缓存即时失效
         let bucket = pixelSize <= 96 ? 128 : 256
-        return "\(path)|\(bucket)" as NSString
+        let mtime = bundleModificationStamp(forPath: path)
+        return "\(path)|\(mtime)|\(bucket)" as NSString
+    }
+
+    /// 清空内存图标缓存（供手动刷新列表时强制重读图标）
+    func clearMemoryIconCache() {
+        iconCache.removeAllObjects()
     }
 
     /// 命中内存 LRU 缓存时立刻返回，未命中返回 nil（不阻塞主线程）
@@ -304,7 +314,7 @@ final class AppScanner {
     // MARK: - 磁盘缩略图缓存（path + mtime 自动失效，冷启动免 IconServices 解码）
 
     private func diskCacheFileName(forPath path: String, pixelSize: Int) -> String {
-        let mtime = Int((try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0)
+        let mtime = bundleModificationStamp(forPath: path)
         let digest = SHA256.hash(data: Data("\(path)|\(mtime)|\(pixelSize)".utf8))
         let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
         return "\(hex).png"
@@ -319,10 +329,16 @@ final class AppScanner {
 
         let rendered = Self.rasterizeIcon(forFile: path, pixelSize: pixelSize)
         var rect = NSRect(origin: .zero, size: NSSize(width: CGFloat(pixelSize), height: CGFloat(pixelSize)))
-        if let cg = rendered.cgImage(forProposedRect: &rect, context: nil, hints: nil),
-           let dest = CGImageDestinationCreateWithURL(fileURL as CFURL, UTType.png.identifier as CFString, 1, nil) {
-            CGImageDestinationAddImage(dest, cg, nil)
-            CGImageDestinationFinalize(dest)
+        if let cg = rendered.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
+            let tmpURL = diskIconCacheDir.appendingPathComponent(".\(UUID().uuidString).tmp.png")
+            if let dest = CGImageDestinationCreateWithURL(tmpURL as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, cg, nil)
+                if CGImageDestinationFinalize(dest) {
+                    _ = try? FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
+                } else {
+                    try? FileManager.default.removeItem(at: tmpURL)
+                }
+            }
         }
         return rendered
     }
