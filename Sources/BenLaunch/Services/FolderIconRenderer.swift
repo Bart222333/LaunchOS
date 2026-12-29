@@ -23,6 +23,10 @@ enum FolderIconRenderer {
         cache.object(forKey: cacheKey(items: items, pixelSize: pixelSize))
     }
 
+    static func clearCache() {
+        cache.removeAllObjects()
+    }
+
     static func loadAsync(items: [AppItem], pixelSize: Int, completion: @escaping (NSImage) -> Void) {
         let key = cacheKey(items: items, pixelSize: pixelSize)
         if let hit = cache.object(forKey: key) {

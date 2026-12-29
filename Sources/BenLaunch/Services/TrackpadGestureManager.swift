@@ -1,15 +1,14 @@
 import AppKit
 
 /// 触控板捏合手势管理器：
-/// - 面板关闭时：全局监听触控板捏合（放大系数累计 <= -0.22）唤起启动台
-/// - 面板打开时：本地监听捏合/外扩，支持捏合退出文件夹、外扩收起启动台
+/// - 仅在启动台面板打开期间使用本地监听（localMonitor），支持捏合退出文件夹、外扩收起启动台；
+/// - 面板隐藏时不注册全局 `.magnify` 监听，彻底杜绝浏览器看图/网页双指缩放时误触唤起启动台。
 final class TrackpadGestureManager {
     static let shared = TrackpadGestureManager()
 
     var onPinchIn: (() -> Void)?   // 捏合（向内收拢）
     var onPinchOut: (() -> Void)?  // 外扩（向外张开）
 
-    private var globalMonitor: Any?
     private var localMonitor: Any?
     private var accumulatedMagnification: CGFloat = 0
     private var lastTriggerTime: TimeInterval = 0
@@ -29,9 +28,6 @@ final class TrackpadGestureManager {
 
     private func start() {
         stop()
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .magnify) { [weak self] event in
-            self?.handleMagnify(event)
-        }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [weak self] event in
             self?.handleMagnify(event)
             return event
@@ -39,10 +35,6 @@ final class TrackpadGestureManager {
     }
 
     private func stop() {
-        if let g = globalMonitor {
-            NSEvent.removeMonitor(g)
-            globalMonitor = nil
-        }
         if let l = localMonitor {
             NSEvent.removeMonitor(l)
             localMonitor = nil

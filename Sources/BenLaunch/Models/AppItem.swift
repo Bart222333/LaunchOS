@@ -9,11 +9,13 @@ struct AppItem: Identifiable, Hashable, Codable {
     let bundleID: String?
     let pinyinFull: String      // 全拼（小写无空格）
     let pinyinInitials: String  // 拼音首字母（小写）
+    var modificationStamp: Int? = nil
 
     /// 文件夹子项目；非 nil 表示该条目是「文件夹」而非普通应用
     var folderItems: [AppItem]? = nil
 
     var isFolder: Bool { folderItems != nil }
+    var isPathResult: Bool { id.hasPrefix("path:") }
 
     var path: String { url.path }
 }

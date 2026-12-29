@@ -6,6 +6,7 @@ final class LaunchPanel: NSPanel {
     var onArrowPressed: ((Int, Int) -> Void)?
     var onEnterPressed: (() -> Void)?
     var onPrintableKey: ((String) -> Void)?
+    var onCommandPaste: (() -> Void)?
 
     init() {
         super.init(
@@ -63,6 +64,21 @@ final class LaunchPanel: NSPanel {
 
     override func cancelOperation(_ sender: Any?) {
         onEscapePressed?()
+    }
+
+    @objc func paste(_ sender: Any?) {
+        onCommandPaste?()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "v",
+           !(firstResponder is NSTextView) {
+            onCommandPaste?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {

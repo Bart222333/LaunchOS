@@ -17,6 +17,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// 若用户正从某个文件夹拖出图标并在主网格落位，记录源文件夹 ID 以便先移出再挤入指定位置
     private var draggingOutOfFolderID: String?
 
+    // 路径输入后台探测状态（避免 /Volumes 离线挂载卷阻塞主线程）
+    private struct ResolvedPathInfo: Equatable {
+        let url: URL
+        let openAsDirectory: Bool
+    }
+    private let pathProbeQueue = DispatchQueue(label: "local.bart222.BenLaunch.path-probe", qos: .userInitiated)
+    private var pathProbeWorkItem: DispatchWorkItem?
+    private var pathProbeGeneration: UInt64 = 0
+    private var isProbingPath = false
+    private var resolvedPathQuery = ""
+    private var resolvedPathInfo: ResolvedPathInfo?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 单实例保护：防止从不同路径（如 /Applications 与 dist/）或 open -n 启动多个实例抢占热键与配置
         let selfPID = ProcessInfo.processInfo.processIdentifier
@@ -137,12 +149,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self = self, self.currentFolder == nil else { return }
             self.containerView.appendSearchText(chars)
         }
+        panel.onCommandPaste = { [weak self] in
+            guard let self = self, self.currentFolder == nil else { return }
+            self.containerView.pasteIntoSearchField()
+        }
 
         containerView.onSearchChanged = { [weak self] query in
             guard let self = self else { return }
-            self.searchQuery = query
-            self.containerView.setPathSearchActive(Self.looksLikeLocalPath(query))
-            self.refreshGrid(resetPage: true)
+            self.handleSearchQueryChanged(query)
         }
         containerView.onSearchSubmit = { [weak self] in
             guard let self = self else { return }
@@ -287,16 +301,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// 触控板捏合手势：
-    /// - 面板未打开时：双指捏合（缩小）唤起启动台
+    /// 触控板捏合手势（仅在面板已打开时生效，防止浏览器/看图软件双指缩放误触）：
     /// - 打开文件夹时：双指捏合退出文件夹回到主网格
     /// - 在主网格时：双指外扩（放大）平滑收起启动台
     private func setupTrackpadGestures() {
         TrackpadGestureManager.shared.onPinchIn = { [weak self] in
             guard let self = self else { return }
-            if !self.isPanelVisible || !self.panel.isVisible {
-                self.showPanel()
-            } else if self.currentFolder != nil {
+            if self.isPanelVisible && self.panel.isVisible, self.currentFolder != nil {
                 self.closeFolder()
             }
         }
@@ -313,11 +324,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         TrackpadGestureManager.shared.setEnabled(settings.enableTrackpadPinch)
     }
 
-    private func reloadApps(resetPage: Bool) {
+    private func reloadApps(resetPage: Bool, forceRefresh: Bool = false) {
         AppScanner.shared.scanApps { [weak self] apps in
             guard let self = self else { return }
             let changed = (apps != self.rawApps)
-            guard changed || resetPage || self.allApps.isEmpty else { return }
+            guard changed || resetPage || forceRefresh || self.allApps.isEmpty else { return }
             AppScanner.shared.preloadIcons(for: apps)
             self.rawApps = apps
             self.allApps = self.buildGridItems(from: apps)
@@ -732,8 +743,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return s.hasPrefix("/") || s.hasPrefix("~/") || s == "~" || s.lowercased().hasPrefix("file://")
     }
 
-    /// 解析本地路径（兼容前后引号、file:// URL、~ 展开、终端反斜杠转义）
-    private static func resolveLocalPath(from input: String) -> URL? {
+    /// 判断输入文本是否指向 /Volumes 挂载卷（需额外防抖避免离线网络卷高频阻塞）
+    private static func targetsMountedVolumes(_ raw: String) -> Bool {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")), s.count >= 2 {
+            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if s.lowercased().hasPrefix("file://") {
+            s = String(s.dropFirst("file://".count))
+        }
+        return s == "/Volumes" || s.hasPrefix("/Volumes/")
+    }
+
+    /// 在后台线程解析本地路径并判断打开方式（兼容前后引号、file:// URL、~ 展开、终端反斜杠转义）
+    private static func resolveLocalPathInfo(from input: String) -> ResolvedPathInfo? {
         var candidate = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if (candidate.hasPrefix("\"") && candidate.hasSuffix("\"")) ||
            (candidate.hasPrefix("'") && candidate.hasSuffix("'")), candidate.count >= 2 {
@@ -749,51 +772,140 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let expanded = (candidate as NSString).expandingTildeInPath
         let fm = FileManager.default
-        if fm.fileExists(atPath: expanded) {
-            return URL(fileURLWithPath: expanded).standardizedFileURL
+        var isDir: ObjCBool = false
+        var resolvedURL: URL?
+        if fm.fileExists(atPath: expanded, isDirectory: &isDir) {
+            resolvedURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        } else {
+            // 兼容终端复制/拖入产生的反斜杠转义（如空格 "\ "、括号 "\("）
+            let unescaped = expanded.replacingOccurrences(of: "\\\\(.)", with: "$1", options: .regularExpression)
+            if unescaped != expanded, fm.fileExists(atPath: unescaped, isDirectory: &isDir) {
+                resolvedURL = URL(fileURLWithPath: unescaped).standardizedFileURL
+            }
         }
-        // 兼容终端复制/拖入产生的反斜杠转义（如空格 "\ "、括号 "\("）
-        let unescaped = expanded.replacingOccurrences(of: "\\\\(.)", with: "$1", options: .regularExpression)
-        if unescaped != expanded, fm.fileExists(atPath: unescaped) {
-            return URL(fileURLWithPath: unescaped).standardizedFileURL
+        guard let url = resolvedURL else { return nil }
+        let isPackage = (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
+        let isAppBundle = url.pathExtension.lowercased() == "app"
+        return ResolvedPathInfo(url: url, openAsDirectory: isDir.boolValue && !isPackage && !isAppBundle)
+    }
+
+    private func handleSearchQueryChanged(_ query: String) {
+        searchQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPath = Self.looksLikeLocalPath(trimmed)
+        containerView.setPathSearchActive(isPath)
+
+        pathProbeWorkItem?.cancel()
+        pathProbeWorkItem = nil
+        pathProbeGeneration &+= 1
+        let gen = pathProbeGeneration
+
+        guard isPath else {
+            isProbingPath = false
+            resolvedPathQuery = ""
+            resolvedPathInfo = nil
+            refreshGrid(resetPage: true)
+            return
         }
-        return nil
+
+        if resolvedPathQuery == trimmed && !isProbingPath {
+            refreshGrid(resetPage: true)
+            return
+        }
+
+        isProbingPath = true
+        resolvedPathQuery = trimmed
+        resolvedPathInfo = nil
+        refreshGrid(resetPage: true)
+
+        let delay: TimeInterval = Self.targetsMountedVolumes(trimmed) ? 0.18 : 0.0
+        let work = DispatchWorkItem { [weak self] in
+            let info = Self.resolveLocalPathInfo(from: trimmed)
+            DispatchQueue.main.async {
+                guard let self = self, self.pathProbeGeneration == gen else { return }
+                self.isProbingPath = false
+                self.resolvedPathQuery = trimmed
+                self.resolvedPathInfo = info
+                self.refreshGrid(resetPage: true)
+            }
+        }
+        pathProbeWorkItem = work
+        if delay > 0 {
+            pathProbeQueue.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            pathProbeQueue.async(execute: work)
+        }
     }
 
     private func handleSearchSubmit() {
-        if Self.looksLikeLocalPath(searchQuery) {
-            if let url = Self.resolveLocalPath(from: searchQuery) {
-                revealPathInFinder(url)
-            } else {
-                containerView.showPathNotFoundFeedback("未找到该路径")
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.looksLikeLocalPath(trimmed) {
+            if resolvedPathQuery == trimmed && !isProbingPath {
+                if let info = resolvedPathInfo {
+                    openResolvedPath(info)
+                } else {
+                    containerView.showPathNotFoundFeedback("未找到该路径")
+                }
+                return
+            }
+            pathProbeQueue.async { [weak self] in
+                let info = Self.resolveLocalPathInfo(from: trimmed)
+                DispatchQueue.main.async {
+                    guard let self = self,
+                          self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed else { return }
+                    self.isProbingPath = false
+                    self.resolvedPathQuery = trimmed
+                    self.resolvedPathInfo = info
+                    if let info {
+                        self.openResolvedPath(info)
+                    } else {
+                        self.refreshGrid(resetPage: true)
+                        self.containerView.showPathNotFoundFeedback("未找到该路径")
+                    }
+                }
             }
             return
         }
         _ = containerView.gridView.launchSelectedOrFirst()
     }
 
-    private func revealPathInFinder(_ url: URL) {
-        var isDirectory: ObjCBool = false
-        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-        let isPackage = (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
-        let isAppBundle = url.pathExtension.lowercased() == "app"
-
+    private func openResolvedPath(_ info: ResolvedPathInfo) {
         containerView.focusSearch(clear: true)
         hidePanel()
 
-        if isDirectory.boolValue && !isPackage && !isAppBundle {
-            NSWorkspace.shared.open(url)
+        if info.openAsDirectory {
+            NSWorkspace.shared.open(info.url)
         } else {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            NSWorkspace.shared.activateFileViewerSelecting([info.url])
+        }
+    }
+
+    private func revealPathInFinder(_ url: URL) {
+        if let info = resolvedPathInfo, info.url == url {
+            openResolvedPath(info)
+            return
+        }
+        containerView.focusSearch(clear: true)
+        hidePanel()
+        pathProbeQueue.async {
+            let info = Self.resolveLocalPathInfo(from: url.path)
+            DispatchQueue.main.async {
+                if let info, info.openAsDirectory {
+                    NSWorkspace.shared.open(info.url)
+                } else {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
         }
     }
 
     private func filteredAndSortedApps() -> [AppItem] {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if Self.looksLikeLocalPath(trimmedQuery) {
-            guard let url = Self.resolveLocalPath(from: trimmedQuery) else {
+            guard resolvedPathQuery == trimmedQuery, let info = resolvedPathInfo else {
                 return []
             }
+            let url = info.url
             let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
             return [
                 AppItem(
@@ -843,6 +955,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func refreshGrid(resetPage: Bool) {
         let isPath = Self.looksLikeLocalPath(searchQuery)
+        let emptyMsg: String
+        if isPath {
+            emptyMsg = isProbingPath ? "正在检查路径…" : "未找到该路径"
+        } else {
+            emptyMsg = "没有找到匹配的应用"
+        }
         // 全屏透出壁纸、窗口模式为深色毛玻璃背景，两种模式下图标标签都用白色
         containerView.gridView.update(
             items: filteredAndSortedApps(),
@@ -852,7 +970,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             iconSize: CGFloat(settings.iconSize),
             useLightLabel: true,
             resetPage: resetPage,
-            emptyMessage: isPath ? "未找到该路径" : "没有找到匹配的应用"
+            emptyMessage: emptyMsg
         )
     }
 
@@ -956,6 +1074,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if currentFolder == nil {
+            containerView.focusSearch(clear: false)
+        }
         isPanelVisible = true
         updatePresentationOptions()
 
@@ -999,12 +1120,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         })
     }
 
+    private func hasVisibleAuxiliaryWindow() -> Bool {
+        if NSApp.modalWindow != nil || panel.attachedSheet != nil {
+            return true
+        }
+        if let sw = settingsController?.window, sw.isVisible {
+            return true
+        }
+        let statusWin = statusItem?.button?.window
+        return NSApp.windows.contains { win in
+            guard win !== panel, win !== statusWin, win.isVisible else { return false }
+            let cls = NSStringFromClass(type(of: win))
+            if cls.contains("NSStatusBar") || cls.contains("MenuBar") { return false }
+            return true
+        }
+    }
+
     func windowDidResignKey(_ notification: Notification) {
-        // 打开设置窗口时不要自动收起
-        if let sw = settingsController?.window, sw.isVisible && sw.isKeyWindow {
+        guard (notification.object as? NSWindow) === panel else { return }
+        if NSApp.isActive && hasVisibleAuxiliaryWindow() {
             return
         }
-        hidePanel()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isPanelVisible else { return }
+            if self.panel.isKeyWindow { return }
+            if NSApp.isActive && self.hasVisibleAuxiliaryWindow() {
+                return
+            }
+            self.hidePanel()
+        }
     }
 
     private func launchApp(_ item: AppItem) {
@@ -1047,6 +1191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func closeFolder(animated: Bool = true) {
         currentFolder = nil
         containerView.exitFolderMode(animated: animated)
+        if isPanelVisible && draggingOutOfFolderID == nil {
+            containerView.focusSearch(clear: false)
+        }
     }
 
     /// 将应用固定到 macOS 程序坞（若已存在则不重复添加）
@@ -1121,7 +1268,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func handleRefreshApps() {
         AppScanner.shared.clearMemoryIconCache()
-        reloadApps(resetPage: false)
+        FolderIconRenderer.clearCache()
+        reloadApps(resetPage: false, forceRefresh: true)
     }
 
     @objc private func handleCheckForUpdates() {

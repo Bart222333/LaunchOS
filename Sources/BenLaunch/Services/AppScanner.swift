@@ -184,6 +184,7 @@ final class AppScanner {
         )
         let pinyin = PinyinMatcher.makePinyinIndex(for: "\(displayName) \(localizedPlistName) \(englishName)")
         let id = bundleID ?? url.path
+        let modStamp = Self.readModificationStamp(for: url)
 
         return AppItem(
             id: id,
@@ -192,8 +193,13 @@ final class AppScanner {
             englishName: englishName,
             bundleID: bundleID,
             pinyinFull: pinyin.full,
-            pinyinInitials: pinyin.initials
+            pinyinInitials: pinyin.initials,
+            modificationStamp: modStamp
         )
+    }
+
+    private static func readModificationStamp(for url: URL) -> Int {
+        Int((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0)
     }
 
     private static func readChineseLocalizedName(in appURL: URL) -> String? {
@@ -219,15 +225,11 @@ final class AppScanner {
 
     // MARK: - 异步 LRU 高清图标缓存
 
-    private func bundleModificationStamp(forPath path: String) -> Int {
-        Int((try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0)
-    }
-
-    private func cacheKey(path: String, pixelSize: Int) -> NSString {
-        // 统一按 256 / 128 分桶缓存并携带 mtime，应用覆盖安装/换图标后内存缓存即时失效
+    private func cacheKey(for item: AppItem, pixelSize: Int) -> NSString {
+        // 直接使用扫描阶段已缓存的 modificationStamp，严禁在主线程同步调 resourceValues 引发挂载卷阻塞
         let bucket = pixelSize <= 96 ? 128 : 256
-        let mtime = bundleModificationStamp(forPath: path)
-        return "\(path)|\(mtime)|\(bucket)" as NSString
+        let stamp = item.modificationStamp ?? 0
+        return "\(item.id)|\(item.path)|\(stamp)|\(bucket)" as NSString
     }
 
     /// 清空内存图标缓存（供手动刷新列表时强制重读图标）
@@ -237,17 +239,17 @@ final class AppScanner {
 
     /// 命中内存 LRU 缓存时立刻返回，未命中返回 nil（不阻塞主线程）
     func cachedIcon(for item: AppItem, pixelSize: Int) -> NSImage? {
-        iconCache.object(forKey: cacheKey(path: item.path, pixelSize: pixelSize))
+        iconCache.object(forKey: cacheKey(for: item, pixelSize: pixelSize))
     }
 
     /// 同步获取（仅用于后台线程或文件夹缩略图渲染）
     func icon(for item: AppItem, pixelSize: Int) -> NSImage {
         let bucket = pixelSize <= 96 ? 128 : 256
-        let key = cacheKey(path: item.path, pixelSize: bucket)
+        let key = cacheKey(for: item, pixelSize: bucket)
         if let cached = iconCache.object(forKey: key) {
             return cached
         }
-        let rendered = loadFromDiskOrRasterize(path: item.path, pixelSize: bucket)
+        let rendered = loadFromDiskOrRasterize(for: item, pixelSize: bucket)
         let cost = bucket * bucket * 4
         iconCache.setObject(rendered, forKey: key, cost: cost)
         return rendered
@@ -261,7 +263,7 @@ final class AppScanner {
         completion: @escaping (NSImage) -> Void
     ) {
         let bucket = pixelSize <= 96 ? 128 : 256
-        let key = cacheKey(path: item.path, pixelSize: bucket)
+        let key = cacheKey(for: item, pixelSize: bucket)
         if let cached = iconCache.object(forKey: key) {
             completion(cached)
             return
@@ -279,10 +281,10 @@ final class AppScanner {
             return
         }
         inflightCallbacks[key] = [completion]
-        let path = item.path
+        let capturedItem = item
         let op = BlockOperation { [weak self] in
             guard let self = self else { return }
-            let rendered = self.loadFromDiskOrRasterize(path: path, pixelSize: bucket)
+            let rendered = self.loadFromDiskOrRasterize(for: capturedItem, pixelSize: bucket)
             let cost = bucket * bucket * 4
             self.iconCache.setObject(rendered, forKey: key, cost: cost)
 
@@ -313,21 +315,26 @@ final class AppScanner {
 
     // MARK: - 磁盘缩略图缓存（path + mtime 自动失效，冷启动免 IconServices 解码）
 
-    private func diskCacheFileName(forPath path: String, pixelSize: Int) -> String {
-        let mtime = bundleModificationStamp(forPath: path)
-        let digest = SHA256.hash(data: Data("\(path)|\(mtime)|\(pixelSize)".utf8))
+    private func diskCacheFileName(for item: AppItem, pixelSize: Int) -> String {
+        let mtime = item.modificationStamp ?? Self.readModificationStamp(for: item.url)
+        let digest = SHA256.hash(data: Data("\(item.path)|\(mtime)|\(pixelSize)".utf8))
         let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
         return "\(hex).png"
     }
 
-    private func loadFromDiskOrRasterize(path: String, pixelSize: Int) -> NSImage {
-        let fileURL = diskIconCacheDir.appendingPathComponent(diskCacheFileName(forPath: path, pixelSize: pixelSize))
+    private func loadFromDiskOrRasterize(for item: AppItem, pixelSize: Int) -> NSImage {
+        // 临时路径搜索项（"path:..."）仅在内存渲染，绝不写入磁盘图标缓存目录防污染
+        if item.isPathResult {
+            return Self.rasterizeIcon(forFile: item.path, pixelSize: pixelSize)
+        }
+
+        let fileURL = diskIconCacheDir.appendingPathComponent(diskCacheFileName(for: item, pixelSize: pixelSize))
         if let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
            let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) {
             return NSImage(cgImage: cg, size: NSSize(width: CGFloat(pixelSize), height: CGFloat(pixelSize)))
         }
 
-        let rendered = Self.rasterizeIcon(forFile: path, pixelSize: pixelSize)
+        let rendered = Self.rasterizeIcon(forFile: item.path, pixelSize: pixelSize)
         var rect = NSRect(origin: .zero, size: NSSize(width: CGFloat(pixelSize), height: CGFloat(pixelSize)))
         if let cg = rendered.cgImage(forProposedRect: &rect, context: nil, hints: nil) {
             let tmpURL = diskIconCacheDir.appendingPathComponent(".\(UUID().uuidString).tmp.png")
@@ -349,9 +356,9 @@ final class AppScanner {
             guard let self = self else { return }
             var validNames = Set<String>()
             validNames.reserveCapacity(validApps.count * 2)
-            for app in validApps {
-                validNames.insert(self.diskCacheFileName(forPath: app.path, pixelSize: 256))
-                validNames.insert(self.diskCacheFileName(forPath: app.path, pixelSize: 128))
+            for app in validApps where !app.isPathResult {
+                validNames.insert(self.diskCacheFileName(for: app, pixelSize: 256))
+                validNames.insert(self.diskCacheFileName(for: app, pixelSize: 128))
             }
             let fm = FileManager.default
             guard let files = try? fm.contentsOfDirectory(at: self.diskIconCacheDir, includingPropertiesForKeys: nil) else {

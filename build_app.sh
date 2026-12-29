@@ -4,17 +4,24 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-MODE="${1:-arm64}" # arm64 | universal | all
+MODE="${1:-all}" # arm64 | universal | all
 APP_NAME="BenLaunch"
 DISPLAY_NAME="BenLaunch"
 BUNDLE_ID="local.bart222.BenLaunch"
 DIST_DIR="$SCRIPT_DIR/dist"
 STAGE_DIR="$SCRIPT_DIR/.build/stage"
+SIGN_SCRIPT="$HOME/.config/codesigning/sign-local.sh"
+
+if [ ! -x "$SIGN_SCRIPT" ]; then
+    echo "错误: 找不到本地固定签名脚本 $SIGN_SCRIPT" >&2
+    exit 1
+fi
 
 mkdir -p "$DIST_DIR" "$STAGE_DIR"
+rm -rf "$DIST_DIR"/LaunchOS* "$DIST_DIR/${DISPLAY_NAME}-Universal.app" "$STAGE_DIR/universal"
 
 ensure_icon() {
-    if [ ! -f "$DIST_DIR/AppIcon.icns" ]; then
+    if [ ! -f "$DIST_DIR/AppIcon.icns" ] || [ "$SCRIPT_DIR/scripts/make_icon.swift" -nt "$DIST_DIR/AppIcon.icns" ]; then
         echo "==> 生成应用图标..."
         ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
         rm -rf "$ICONSET_DIR"
@@ -71,9 +78,9 @@ package_bundle() {
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.1.1</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSMultipleInstancesProhibited</key>
@@ -88,23 +95,30 @@ package_bundle() {
 </plist>
 EOF
 
-    if [ -x "$HOME/.config/codesigning/sign-local.sh" ]; then
-        echo "==> 固定本地证书签名 $(basename "$app_bundle")..."
-        "$HOME/.config/codesigning/sign-local.sh" "$app_bundle"
-    else
-        echo "==> ad-hoc 签名 $(basename "$app_bundle")..."
-        codesign --force --deep --sign - "$app_bundle"
-    fi
+    echo "==> 固定本地证书签名 $(basename "$app_bundle")..."
+    "$SIGN_SCRIPT" "$app_bundle"
     echo "==> 完成：$app_bundle"
 }
 
 package_zip() {
     local app_bundle="$1"
-    local zip_path="${app_bundle}.zip"
+    local zip_path="$2"
     echo "==> 使用 ditto 打包分发压缩包 $(basename "$zip_path")..."
     rm -f "$zip_path"
     ditto -c -k --sequesterRsrc --keepParent "$app_bundle" "$zip_path"
     echo "==> 完成：$zip_path"
+}
+
+package_universal_zip() {
+    echo "==> 合并通用二进制 (arm64 + x86_64)..."
+    lipo -create \
+        "$STAGE_DIR/${APP_NAME}-arm64" \
+        "$STAGE_DIR/${APP_NAME}-x86_64" \
+        -output "$STAGE_DIR/${APP_NAME}-universal"
+    mkdir -p "$STAGE_DIR/universal"
+    package_bundle "$STAGE_DIR/${APP_NAME}-universal" "$STAGE_DIR/universal/${DISPLAY_NAME}.app"
+    package_zip "$STAGE_DIR/universal/${DISPLAY_NAME}.app" "$DIST_DIR/${DISPLAY_NAME}-Universal.app.zip"
+    rm -rf "$STAGE_DIR/universal"
 }
 
 ensure_icon
@@ -113,29 +127,19 @@ case "$MODE" in
     arm64)
         build_arch arm64
         package_bundle "$STAGE_DIR/${APP_NAME}-arm64" "$DIST_DIR/${DISPLAY_NAME}.app"
+        package_zip "$DIST_DIR/${DISPLAY_NAME}.app" "$DIST_DIR/${DISPLAY_NAME}-arm64.app.zip"
         ;;
     universal)
         build_arch arm64
         build_arch x86_64
-        echo "==> 合并通用二进制 (arm64 + x86_64)..."
-        lipo -create \
-            "$STAGE_DIR/${APP_NAME}-arm64" \
-            "$STAGE_DIR/${APP_NAME}-x86_64" \
-            -output "$STAGE_DIR/${APP_NAME}-universal"
-        package_bundle "$STAGE_DIR/${APP_NAME}-universal" "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
-        package_zip "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
+        package_universal_zip
         ;;
     all)
         build_arch arm64
         build_arch x86_64
         package_bundle "$STAGE_DIR/${APP_NAME}-arm64" "$DIST_DIR/${DISPLAY_NAME}.app"
-        echo "==> 合并通用二进制 (arm64 + x86_64)..."
-        lipo -create \
-            "$STAGE_DIR/${APP_NAME}-arm64" \
-            "$STAGE_DIR/${APP_NAME}-x86_64" \
-            -output "$STAGE_DIR/${APP_NAME}-universal"
-        package_bundle "$STAGE_DIR/${APP_NAME}-universal" "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
-        package_zip "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
+        package_zip "$DIST_DIR/${DISPLAY_NAME}.app" "$DIST_DIR/${DISPLAY_NAME}-arm64.app.zip"
+        package_universal_zip
         ;;
     *)
         echo "用法: $0 [arm64|universal|all]" >&2

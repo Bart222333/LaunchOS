@@ -729,6 +729,23 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         window?.makeFirstResponder(searchField)
     }
 
+    /// 面板未聚焦输入框时收到 ⌘V：自动聚焦搜索框并粘贴（保留已有文本，不无故清空）
+    func pasteIntoSearchField() {
+        if !(window?.firstResponder is NSTextView) || searchField.currentEditor() == nil {
+            window?.makeFirstResponder(searchField)
+            if let editor = searchField.currentEditor() {
+                let len = (editor.string as NSString).length
+                editor.selectedRange = NSRange(location: len, length: 0)
+            }
+        }
+        if let editor = searchField.currentEditor() {
+            editor.paste(nil)
+        } else if let raw = NSPasteboard.general.string(forType: .string), !raw.isEmpty {
+            let singleLine = raw.components(separatedBy: .newlines).joined(separator: " ")
+            appendSearchText(singleLine)
+        }
+    }
+
     func appendSearchText(_ text: String) {
         if window?.firstResponder !== searchField.currentEditor() {
             window?.makeFirstResponder(searchField)
@@ -753,12 +770,25 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
             onSearchSubmit?()
             return true
         }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:))
+            || commandSelector == #selector(NSResponder.complete(_:)) {
+            (window as? LaunchPanel)?.onEscapePressed?()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            (window as? LaunchPanel)?.onArrowPressed?(0, -1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            (window as? LaunchPanel)?.onArrowPressed?(0, 1)
+            return true
+        }
         if commandSelector == #selector(NSResponder.moveLeft(_:)) && searchField.stringValue.isEmpty {
-            gridView.previousPage()
+            (window as? LaunchPanel)?.onArrowPressed?(-1, 0)
             return true
         }
         if commandSelector == #selector(NSResponder.moveRight(_:)) && searchField.stringValue.isEmpty {
-            gridView.nextPage()
+            (window as? LaunchPanel)?.onArrowPressed?(1, 0)
             return true
         }
         return false

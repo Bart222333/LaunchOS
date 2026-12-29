@@ -38,7 +38,7 @@ struct LaunchSettings: Codable, Equatable {
     var preventClickEmptyDismiss: Bool = false
     var showHiddenApps: Bool = false
     var blurWallpaper: Bool = true
-    var enableTrackpadPinch: Bool = true
+    var enableTrackpadPinch: Bool = false // 默认关闭且仅在面板已显示时响应本地捏合/外扩，避免浏览器双指缩放误触
     var sortMode: SortMode = .custom
     var hotKeyCode: UInt32 = 118          // 默认 F4 (kVK_F4)
     var hotKeyModifiers: UInt32 = 0       // 无修饰键
@@ -56,7 +56,7 @@ struct LaunchSettings: Codable, Equatable {
         preventClickEmptyDismiss = try c.decodeIfPresent(Bool.self, forKey: .preventClickEmptyDismiss) ?? false
         showHiddenApps = try c.decodeIfPresent(Bool.self, forKey: .showHiddenApps) ?? false
         blurWallpaper = try c.decodeIfPresent(Bool.self, forKey: .blurWallpaper) ?? true
-        enableTrackpadPinch = try c.decodeIfPresent(Bool.self, forKey: .enableTrackpadPinch) ?? true
+        enableTrackpadPinch = try c.decodeIfPresent(Bool.self, forKey: .enableTrackpadPinch) ?? false
         sortMode = try c.decodeIfPresent(SortMode.self, forKey: .sortMode) ?? .custom
         hotKeyCode = try c.decodeIfPresent(UInt32.self, forKey: .hotKeyCode) ?? 118
         hotKeyModifiers = try c.decodeIfPresent(UInt32.self, forKey: .hotKeyModifiers) ?? 0

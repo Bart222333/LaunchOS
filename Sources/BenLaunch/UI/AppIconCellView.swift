@@ -229,7 +229,7 @@ final class AppIconCellView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = dragStartPoint else { return }
+        guard !item.isPathResult, let start = dragStartPoint else { return }
         if !isManualDragging {
             let now = event.locationInWindow
             guard hypot(now.x - start.x, now.y - start.y) > 6 else { return }
@@ -284,16 +284,18 @@ final class AppIconCellView: NSView {
             revealItem.target = self
             menu.addItem(revealItem)
 
-            let addToDockItem = NSMenuItem(title: "添加到程序坞", action: #selector(handleAddToDock), keyEquivalent: "")
-            addToDockItem.target = self
-            menu.addItem(addToDockItem)
+            if !item.isPathResult {
+                let addToDockItem = NSMenuItem(title: "添加到程序坞", action: #selector(handleAddToDock), keyEquivalent: "")
+                addToDockItem.target = self
+                menu.addItem(addToDockItem)
 
-            menu.addItem(.separator())
+                menu.addItem(.separator())
 
-            let hideTitle = isHiddenApp ? "取消隐藏" : "隐藏此应用"
-            let hideItem = NSMenuItem(title: hideTitle, action: #selector(handleToggleHidden), keyEquivalent: "")
-            hideItem.target = self
-            menu.addItem(hideItem)
+                let hideTitle = isHiddenApp ? "取消隐藏" : "隐藏此应用"
+                let hideItem = NSMenuItem(title: hideTitle, action: #selector(handleToggleHidden), keyEquivalent: "")
+                hideItem.target = self
+                menu.addItem(hideItem)
+            }
         }
 
         return menu

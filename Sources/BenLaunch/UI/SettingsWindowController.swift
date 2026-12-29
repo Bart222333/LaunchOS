@@ -17,7 +17,7 @@ final class SettingsWindowController: NSWindowController {
     private let preventDismissCheck = NSButton(checkboxWithTitle: "防止点击空白处关闭", target: nil, action: nil)
     private let showHiddenCheck = NSButton(checkboxWithTitle: "显示已隐藏的应用", target: nil, action: nil)
     private let blurWallpaperCheck = NSButton(checkboxWithTitle: "模糊壁纸（全屏模式）", target: nil, action: nil)
-    private let trackpadPinchCheck = NSButton(checkboxWithTitle: "触控板捏合手势（唤起 / 收起）", target: nil, action: nil)
+    private let trackpadPinchCheck = NSButton(checkboxWithTitle: "触控板捏合手势（退出文件夹 / 收起）", target: nil, action: nil)
     private let launchAtLoginCheck = NSButton(checkboxWithTitle: "登录时自动启动", target: nil, action: nil)
     private let vgnMacroCheck = NSButton(checkboxWithTitle: "兼容外接键盘宏热键（⌃⌥⇧L / ⌃⌘⇧L）", target: nil, action: nil)
 
