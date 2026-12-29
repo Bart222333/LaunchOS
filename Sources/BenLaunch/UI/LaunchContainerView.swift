@@ -33,6 +33,9 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
     private let searchIcon = NSImageView()
     private let clearButton = FirstClickButton()
     private let menuButton = FirstClickButton()
+    private let pathFeedbackLabel = NSTextField(labelWithString: "")
+    private var pathFeedbackHideWorkItem: DispatchWorkItem?
+    private var isPathSearchActive = false
 
     private var pageDots: [NSButton] = []
     private var isFullScreenMode = false
@@ -146,6 +149,17 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         menuButton.target = self
         menuButton.action = #selector(handleMenuButton)
         addSubview(menuButton)
+
+        pathFeedbackLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        pathFeedbackLabel.textColor = NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.52, alpha: 0.96)
+        pathFeedbackLabel.alignment = .center
+        pathFeedbackLabel.wantsLayer = true
+        pathFeedbackLabel.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.68).cgColor
+        pathFeedbackLabel.layer?.cornerRadius = 10
+        pathFeedbackLabel.layer?.cornerCurve = .continuous
+        pathFeedbackLabel.layer?.masksToBounds = true
+        pathFeedbackLabel.isHidden = true
+        addSubview(pathFeedbackLabel)
 
         // 文件夹全屏视图放在主网格与搜索栏之上，彻底遮挡并拦截底层点击事件（默认隐藏）
         addSubview(folderOverlay)
@@ -410,6 +424,7 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         searchField.isHidden = true
         clearButton.isHidden = true
         menuButton.isHidden = true
+        pathFeedbackLabel.isHidden = true
         pageDots.forEach { $0.isHidden = true }
 
         if animated && !wasFolderMode {
@@ -510,10 +525,17 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         folderOverlay.frame = b
         if isFolderMode { return }
 
-        // 顶部搜索胶囊（对齐参考：窄胶囊、居中、贴近顶部，严格整数像素）
-        let searchW: CGFloat = floor(isFullScreenMode
-            ? min(320, max(224, b.width * 0.125))
-            : min(b.width - 120, 300))
+        // 顶部搜索胶囊（对齐参考：窄胶囊、居中、贴近顶部；粘贴本地路径时自动加宽便于完整查看）
+        let searchW: CGFloat
+        if isPathSearchActive {
+            searchW = floor(isFullScreenMode
+                ? min(580, max(420, b.width * 0.36))
+                : min(b.width - 80, 480))
+        } else {
+            searchW = floor(isFullScreenMode
+                ? min(320, max(224, b.width * 0.125))
+                : min(b.width - 120, 300))
+        }
         let topMargin: CGFloat = isFullScreenMode ? 46 : 18
         searchCapsule.frame = NSRect(
             x: floor((b.width - searchW) / 2),
@@ -522,6 +544,18 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
             height: capsuleHeight
         )
         capsuleTintLayer.frame = searchCapsule.bounds
+
+        if !pathFeedbackLabel.isHidden {
+            let fit = pathFeedbackLabel.sizeThatFits(NSSize(width: searchW, height: 24))
+            let pillW = floor(min(searchW, max(120, fit.width + 24)))
+            let pillH: CGFloat = 22
+            pathFeedbackLabel.frame = NSRect(
+                x: floor((b.width - pillW) / 2),
+                y: searchCapsule.frame.minY - pillH - 6,
+                width: pillW,
+                height: pillH
+            )
+        }
 
         // 搜索胶囊内控件（偶数尺寸 + 垂直居中单元格，保证放大镜 / 文本 / ••• 严格在同一条水平中线上）
         let cap = searchCapsule.frame
@@ -602,6 +636,7 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         for (idx, dot) in pageDots.enumerated() {
             let active = idx == gridView.currentPage
             dot.layer?.cornerRadius = active ? 4 : 3
+            dot.layer?.cornerCurve = .continuous
             dot.layer?.backgroundColor = NSColor.white.withAlphaComponent(active ? 0.95 : 0.32).cgColor
         }
     }
@@ -624,10 +659,71 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
 
     // MARK: - 搜索交互
 
+    func setPathSearchActive(_ active: Bool) {
+        guard active != isPathSearchActive else { return }
+        isPathSearchActive = active
+        clearPathFeedback()
+        let symbolName = active ? "folder" : "magnifyingglass"
+        let desc = active ? "定位路径" : "搜索"
+        searchIcon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+        searchIcon.contentTintColor = active
+            ? NSColor(calibratedRed: 0.56, green: 0.84, blue: 0.72, alpha: 0.96)
+            : NSColor.white.withAlphaComponent(0.72)
+        if active {
+            capsuleTintLayer.borderWidth = 1
+            capsuleTintLayer.borderColor = NSColor(calibratedRed: 0.33, green: 0.65, blue: 0.53, alpha: 0.78).cgColor
+        } else {
+            capsuleTintLayer.borderWidth = isFullScreenMode ? 0.5 : 1
+            capsuleTintLayer.borderColor = NSColor.white.withAlphaComponent(isFullScreenMode ? 0.28 : 0.20).cgColor
+        }
+        needsLayout = true
+    }
+
+    func showPathNotFoundFeedback(_ message: String) {
+        pathFeedbackHideWorkItem?.cancel()
+        pathFeedbackLabel.stringValue = message
+        pathFeedbackLabel.isHidden = false
+        capsuleTintLayer.borderWidth = 1
+        capsuleTintLayer.borderColor = NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.38, alpha: 0.82).cgColor
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let shake = CAKeyframeAnimation(keyPath: "position.x")
+            let baseX = searchCapsule.layer?.position.x ?? searchCapsule.frame.origin.x
+            shake.values = [baseX, baseX - 7, baseX + 7, baseX - 4, baseX + 4, baseX]
+            shake.keyTimes = [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+            shake.duration = 0.26
+            searchCapsule.layer?.add(shake, forKey: "pathShake")
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.pathFeedbackLabel.isHidden = true
+            if self.isPathSearchActive {
+                self.capsuleTintLayer.borderWidth = 1
+                self.capsuleTintLayer.borderColor = NSColor(calibratedRed: 0.33, green: 0.65, blue: 0.53, alpha: 0.78).cgColor
+            } else {
+                self.capsuleTintLayer.borderWidth = self.isFullScreenMode ? 0.5 : 1
+                self.capsuleTintLayer.borderColor = NSColor.white.withAlphaComponent(self.isFullScreenMode ? 0.28 : 0.20).cgColor
+            }
+        }
+        pathFeedbackHideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    private func clearPathFeedback() {
+        pathFeedbackHideWorkItem?.cancel()
+        pathFeedbackHideWorkItem = nil
+        pathFeedbackLabel.isHidden = true
+    }
+
     func focusSearch(clear: Bool = false) {
         if clear {
             searchField.stringValue = ""
             clearButton.isHidden = true
+            setPathSearchActive(false)
             onSearchChanged?("")
         }
         window?.makeFirstResponder(searchField)
@@ -639,6 +735,7 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
         }
         searchField.stringValue += text
         clearButton.isHidden = searchField.stringValue.isEmpty
+        clearPathFeedback()
         onSearchChanged?(searchField.stringValue)
         needsLayout = true
     }
@@ -646,6 +743,7 @@ final class LaunchContainerView: NSView, NSTextFieldDelegate, NSDraggingSource {
     func controlTextDidChange(_ obj: Notification) {
         let text = searchField.stringValue
         clearButton.isHidden = text.isEmpty
+        clearPathFeedback()
         onSearchChanged?(text)
         needsLayout = true
     }

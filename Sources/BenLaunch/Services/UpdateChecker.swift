@@ -5,9 +5,9 @@ import Foundation
 final class UpdateChecker {
     static let shared = UpdateChecker()
 
-    private let appKey = "LaunchOS"
+    private let appKey = "BenLaunch"
     private let manifestURL = URL(string: "https://raw.githubusercontent.com/Bart222333/app-updates/main/versions.json")!
-    private let lastCheckKey = "LaunchOS.UpdateChecker.lastCheckTimestamp"
+    private let lastCheckKey = "BenLaunch.UpdateChecker.lastCheckTimestamp"
     private let autoCheckInterval: TimeInterval = 24 * 60 * 60
     private var isChecking = false
 
@@ -49,7 +49,7 @@ final class UpdateChecker {
         isChecking = true
 
         var req = URLRequest(url: manifestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.setValue("LaunchOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("BenLaunch/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
@@ -70,7 +70,7 @@ final class UpdateChecker {
                       (200...299).contains(http.statusCode),
                       let data = data,
                       let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
-                      let latest = manifest.apps[self.appKey] else {
+                      let latest = manifest.apps[self.appKey] ?? manifest.apps["LaunchOS"] else {
                     if interactive {
                         self.showInfoAlert(
                             title: "检查更新失败",
@@ -87,7 +87,7 @@ final class UpdateChecker {
                 } else if interactive {
                     self.showInfoAlert(
                         title: "已是最新版本",
-                        message: "当前 LaunchOS v\(self.currentVersion)（Build \(self.currentBuild)）已是最新版本。"
+                        message: "当前 BenLaunch v\(self.currentVersion)（Build \(self.currentBuild)）已是最新版本。"
                     )
                 }
             }
@@ -129,7 +129,7 @@ final class UpdateChecker {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "发现 LaunchOS 新版本 v\(release.version)"
+        alert.messageText = "发现 BenLaunch 新版本 v\(release.version)"
         var details = "当前版本：v\(currentVersion)\n最新版本：v\(release.version)"
         if let date = release.release_date, !date.isEmpty {
             details += "（\(date)）"

@@ -2,17 +2,17 @@
 import PackageDescription
 
 let package = Package(
-    name: "LaunchOS",
+    name: "BenLaunch",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "LaunchOS", targets: ["LaunchOS"])
+        .executable(name: "BenLaunch", targets: ["BenLaunch"])
     ],
     targets: [
         .executableTarget(
-            name: "LaunchOS",
-            path: "Sources/LaunchOS",
+            name: "BenLaunch",
+            path: "Sources/BenLaunch",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

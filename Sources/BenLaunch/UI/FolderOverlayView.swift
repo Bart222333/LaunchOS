@@ -104,7 +104,7 @@ final class FolderOverlayView: NSView, NSTextFieldDelegate {
         isDraggingOutside = outside
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
             dragOutHintLabel.animator().alphaValue = outside ? 1.0 : 0.0
         }
 
@@ -215,7 +215,7 @@ final class FolderOverlayView: NSView, NSTextFieldDelegate {
         CATransaction.commit()
 
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.16
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
             self.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
             guard let self = self else { return }

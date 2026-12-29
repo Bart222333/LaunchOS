@@ -114,7 +114,7 @@ final class AppIconCellView: NSView {
         guard hidden != isGhostHidden else { return }
         isGhostHidden = hidden
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
             iconContainer.animator().alphaValue = hidden ? 0.0 : (isHiddenApp ? 0.48 : 1.0)
             titleLabel.animator().alphaValue = hidden ? 0.0 : (isHiddenApp ? 0.58 : 1.0)
         }
@@ -215,6 +215,7 @@ final class AppIconCellView: NSView {
         CATransaction.setDisableActions(true)
         mergeHaloLayer.frame = haloFrame
         mergeHaloLayer.cornerRadius = haloFrame.width * 0.26
+        mergeHaloLayer.cornerCurve = .continuous
         CATransaction.commit()
     }
 

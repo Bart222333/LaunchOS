@@ -5,8 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 MODE="${1:-arm64}" # arm64 | universal | all
-APP_NAME="LaunchOS"
-BUNDLE_ID="local.bart222.LaunchOS"
+APP_NAME="BenLaunch"
+DISPLAY_NAME="BenLaunch"
+BUNDLE_ID="local.bart222.BenLaunch"
 DIST_DIR="$SCRIPT_DIR/dist"
 STAGE_DIR="$SCRIPT_DIR/.build/stage"
 
@@ -27,9 +28,9 @@ ensure_icon() {
 build_arch() {
     local arch="$1"
     echo "==> 编译 Release ($arch)..."
-    swift build -c release --arch "$arch"
+    swift build ${SWIFTPM_FLAGS:-} -c release --arch "$arch"
     local bin_dir
-    bin_dir="$(swift build -c release --arch "$arch" --show-bin-path)"
+    bin_dir="$(swift build ${SWIFTPM_FLAGS:-} -c release --arch "$arch" --show-bin-path)"
     cp "$bin_dir/$APP_NAME" "$STAGE_DIR/${APP_NAME}-${arch}"
 }
 
@@ -64,9 +65,9 @@ package_bundle() {
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>${APP_NAME}</string>
+    <string>${DISPLAY_NAME}</string>
     <key>CFBundleDisplayName</key>
-    <string>${APP_NAME}</string>
+    <string>${DISPLAY_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -111,7 +112,7 @@ ensure_icon
 case "$MODE" in
     arm64)
         build_arch arm64
-        package_bundle "$STAGE_DIR/${APP_NAME}-arm64" "$DIST_DIR/${APP_NAME}.app"
+        package_bundle "$STAGE_DIR/${APP_NAME}-arm64" "$DIST_DIR/${DISPLAY_NAME}.app"
         ;;
     universal)
         build_arch arm64
@@ -121,20 +122,20 @@ case "$MODE" in
             "$STAGE_DIR/${APP_NAME}-arm64" \
             "$STAGE_DIR/${APP_NAME}-x86_64" \
             -output "$STAGE_DIR/${APP_NAME}-universal"
-        package_bundle "$STAGE_DIR/${APP_NAME}-universal" "$DIST_DIR/${APP_NAME}-Universal.app"
-        package_zip "$DIST_DIR/${APP_NAME}-Universal.app"
+        package_bundle "$STAGE_DIR/${APP_NAME}-universal" "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
+        package_zip "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
         ;;
     all)
         build_arch arm64
         build_arch x86_64
-        package_bundle "$STAGE_DIR/${APP_NAME}-arm64" "$DIST_DIR/${APP_NAME}.app"
+        package_bundle "$STAGE_DIR/${APP_NAME}-arm64" "$DIST_DIR/${DISPLAY_NAME}.app"
         echo "==> 合并通用二进制 (arm64 + x86_64)..."
         lipo -create \
             "$STAGE_DIR/${APP_NAME}-arm64" \
             "$STAGE_DIR/${APP_NAME}-x86_64" \
             -output "$STAGE_DIR/${APP_NAME}-universal"
-        package_bundle "$STAGE_DIR/${APP_NAME}-universal" "$DIST_DIR/${APP_NAME}-Universal.app"
-        package_zip "$DIST_DIR/${APP_NAME}-Universal.app"
+        package_bundle "$STAGE_DIR/${APP_NAME}-universal" "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
+        package_zip "$DIST_DIR/${DISPLAY_NAME}-Universal.app"
         ;;
     *)
         echo "用法: $0 [arm64|universal|all]" >&2

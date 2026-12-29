@@ -82,7 +82,8 @@ final class AppGridView: NSView {
         rows: Int,
         iconSize: CGFloat,
         useLightLabel: Bool,
-        resetPage: Bool
+        resetPage: Bool,
+        emptyMessage: String = "没有找到匹配的应用"
     ) {
         self.items = items
         self.hiddenIDs = hiddenIDs
@@ -101,6 +102,7 @@ final class AppGridView: NSView {
             currentPage = max(0, totalPages - 1)
         }
 
+        emptyLabel.stringValue = emptyMessage
         emptyLabel.textColor = useLightLabel
             ? NSColor.white.withAlphaComponent(0.75)
             : NSColor.secondaryLabelColor
@@ -304,7 +306,7 @@ final class AppGridView: NSView {
 
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.24
+                ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.24
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 ctx.allowsImplicitAnimation = true
                 applyFrames()
@@ -327,7 +329,7 @@ final class AppGridView: NSView {
         // 2) 严格整数像素对齐，避免 CALayer.transform 亚像素重采样导致图标发虚。
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.28
+                ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.28
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 ctx.allowsImplicitAnimation = true
                 pagesStrip.animator().frame = targetFrame

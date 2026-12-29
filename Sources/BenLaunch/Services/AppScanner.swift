@@ -15,7 +15,7 @@ final class AppScanner {
     /// 受控并发队列（6 并发）：避免一次性涌入上百线程抢占 IconServices XPC 锁导致整体卡死
     private let iconLoadQueue: OperationQueue = {
         let q = OperationQueue()
-        q.name = "local.bart222.launchos.icon-render"
+        q.name = "local.bart222.benlaunch.icon-render"
         q.qualityOfService = .userInitiated
         q.maxConcurrentOperationCount = 6
         return q
@@ -26,11 +26,11 @@ final class AppScanner {
     private let diskIconCacheDir: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        let dir = base.appendingPathComponent("local.bart222.LaunchOS/icons", isDirectory: true)
+        let dir = base.appendingPathComponent("local.bart222.BenLaunch/icons", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
-    private let selfBundleID = Bundle.main.bundleIdentifier ?? "local.bart222.LaunchOS"
+    private let selfBundleID = Bundle.main.bundleIdentifier ?? "local.bart222.BenLaunch"
     private var directoryWatchSources: [DispatchSourceFileSystemObject] = []
     private var directoryWatchWorkItem: DispatchWorkItem?
 

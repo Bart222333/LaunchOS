@@ -8,7 +8,7 @@ enum FolderIconRenderer {
         return c
     }()
     private static let renderQueue = DispatchQueue(
-        label: "local.bart222.launchos.folder-icon",
+        label: "local.bart222.benlaunch.folder-icon",
         qos: .userInitiated,
         attributes: .concurrent
     )

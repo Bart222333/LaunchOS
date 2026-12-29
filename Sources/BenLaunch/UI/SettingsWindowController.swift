@@ -29,7 +29,7 @@ final class SettingsWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "LaunchOS 设置"
+        window.title = "BenLaunch 设置"
         window.isReleasedWhenClosed = false
         window.center()
         super.init(window: window)
@@ -116,7 +116,7 @@ final class SettingsWindowController: NSWindowController {
         vgnMacroCheck.action = #selector(handleTogglesChanged)
         grid.addRow(with: [NSGridCell.emptyContentView, vgnMacroCheck])
 
-        let hintLabel = NSTextField(labelWithString: "v\(UpdateChecker.shared.currentVersion)  ·  快捷键：F4 唤起 / 收起  ·  数据目录：Application Support/local.bart222.LaunchOS")
+        let hintLabel = NSTextField(labelWithString: "v\(UpdateChecker.shared.currentVersion)  ·  快捷键：F4 唤起 / 收起  ·  数据目录：Application Support/local.bart222.BenLaunch")
         hintLabel.font = NSFont.systemFont(ofSize: 11)
         hintLabel.textColor = .tertiaryLabelColor
         hintLabel.lineBreakMode = .byTruncatingMiddle

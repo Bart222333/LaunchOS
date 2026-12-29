@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 单实例保护：防止从不同路径（如 /Applications 与 dist/）或 open -n 启动多个实例抢占热键与配置
         let selfPID = ProcessInfo.processInfo.processIdentifier
-        let bundleID = Bundle.main.bundleIdentifier ?? "local.bart222.LaunchOS"
+        let bundleID = Bundle.main.bundleIdentifier ?? "local.bart222.BenLaunch"
         let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .first { $0.processIdentifier != selfPID && !$0.isTerminated }
         if let existing {
@@ -73,13 +73,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(NSMenuItem(title: "关于 LaunchOS", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem(title: "关于 BenLaunch", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""))
         appMenu.addItem(NSMenuItem(title: "检查更新…", action: #selector(handleCheckForUpdates), keyEquivalent: ""))
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ","))
         appMenu.addItem(NSMenuItem(title: "刷新应用列表", action: #selector(handleRefreshApps), keyEquivalent: "r"))
         appMenu.addItem(.separator())
-        appMenu.addItem(NSMenuItem(title: "退出 LaunchOS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenu.addItem(NSMenuItem(title: "退出 BenLaunch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appMenuItem.submenu = appMenu
 
         let editMenuItem = NSMenuItem()
@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if self.currentFolder != nil {
                 _ = self.containerView.folderOverlay.grid.launchSelectedOrFirst()
             } else {
-                _ = self.containerView.gridView.launchSelectedOrFirst()
+                self.handleSearchSubmit()
             }
         }
         panel.onPrintableKey = { [weak self] chars in
@@ -139,11 +139,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         containerView.onSearchChanged = { [weak self] query in
-            self?.searchQuery = query
-            self?.refreshGrid(resetPage: true)
+            guard let self = self else { return }
+            self.searchQuery = query
+            self.containerView.setPathSearchActive(Self.looksLikeLocalPath(query))
+            self.refreshGrid(resetPage: true)
         }
         containerView.onSearchSubmit = { [weak self] in
-            _ = self?.containerView.gridView.launchSelectedOrFirst()
+            guard let self = self else { return }
+            self.handleSearchSubmit()
         }
         containerView.onOpenMainMenu = { [weak self] anchor in
             self?.presentMainMenu(at: anchor)
@@ -236,8 +239,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if settings.showMenuBarIcon {
             if statusItem == nil {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-                item.button?.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "LaunchOS")
-                item.button?.toolTip = "LaunchOS（左键唤起，右键菜单）"
+                item.button?.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "BenLaunch")
+                item.button?.toolTip = "BenLaunch（左键唤起，右键菜单）"
                 item.button?.target = self
                 item.button?.action = #selector(handleStatusItemClick(_:))
                 item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -265,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             menu.addItem(.separator())
             menu.addItem(NSMenuItem(title: "检查更新…", action: #selector(handleCheckForUpdates), keyEquivalent: ""))
             menu.addItem(NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ","))
-            menu.addItem(NSMenuItem(title: "退出 LaunchOS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+            menu.addItem(NSMenuItem(title: "退出 BenLaunch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
             statusItem?.menu = menu
             statusItem?.button?.performClick(nil)
             statusItem?.menu = nil
@@ -717,8 +720,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
     }
 
+    private static let pathResultPrefix = "path:"
+
+    /// 判断输入文本是否像本地文件/文件夹路径（无需按快捷键，直接粘贴即可识别）
+    private static func looksLikeLocalPath(_ raw: String) -> Bool {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return false }
+        if (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("'") && s.hasSuffix("'")), s.count >= 2 {
+            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s.hasPrefix("/") || s.hasPrefix("~/") || s == "~" || s.lowercased().hasPrefix("file://")
+    }
+
+    /// 解析本地路径（兼容前后引号、file:// URL、~ 展开、终端反斜杠转义）
+    private static func resolveLocalPath(from input: String) -> URL? {
+        var candidate = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (candidate.hasPrefix("\"") && candidate.hasSuffix("\"")) ||
+           (candidate.hasPrefix("'") && candidate.hasSuffix("'")), candidate.count >= 2 {
+            candidate = String(candidate.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if candidate.lowercased().hasPrefix("file://") {
+            if let fileURL = URL(string: candidate), fileURL.isFileURL {
+                candidate = fileURL.path
+            } else {
+                let dropped = String(candidate.dropFirst("file://".count))
+                candidate = dropped.removingPercentEncoding ?? dropped
+            }
+        }
+        let expanded = (candidate as NSString).expandingTildeInPath
+        let fm = FileManager.default
+        if fm.fileExists(atPath: expanded) {
+            return URL(fileURLWithPath: expanded).standardizedFileURL
+        }
+        // 兼容终端复制/拖入产生的反斜杠转义（如空格 "\ "、括号 "\("）
+        let unescaped = expanded.replacingOccurrences(of: "\\\\(.)", with: "$1", options: .regularExpression)
+        if unescaped != expanded, fm.fileExists(atPath: unescaped) {
+            return URL(fileURLWithPath: unescaped).standardizedFileURL
+        }
+        return nil
+    }
+
+    private func handleSearchSubmit() {
+        if Self.looksLikeLocalPath(searchQuery) {
+            if let url = Self.resolveLocalPath(from: searchQuery) {
+                revealPathInFinder(url)
+            } else {
+                containerView.showPathNotFoundFeedback("未找到该路径")
+            }
+            return
+        }
+        _ = containerView.gridView.launchSelectedOrFirst()
+    }
+
+    private func revealPathInFinder(_ url: URL) {
+        var isDirectory: ObjCBool = false
+        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        let isPackage = (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
+        let isAppBundle = url.pathExtension.lowercased() == "app"
+
+        containerView.focusSearch(clear: true)
+        hidePanel()
+
+        if isDirectory.boolValue && !isPackage && !isAppBundle {
+            NSWorkspace.shared.open(url)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
     private func filteredAndSortedApps() -> [AppItem] {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.looksLikeLocalPath(trimmedQuery) {
+            guard let url = Self.resolveLocalPath(from: trimmedQuery) else {
+                return []
+            }
+            let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+            return [
+                AppItem(
+                    id: Self.pathResultPrefix + url.path,
+                    url: url,
+                    name: name,
+                    englishName: name,
+                    bundleID: nil,
+                    pinyinFull: "",
+                    pinyinInitials: ""
+                )
+            ]
+        }
         let source = trimmedQuery.isEmpty ? allApps : rawApps
         var list = source.filter { item in
             if !settings.showHiddenApps && layout.hiddenAppIDs.contains(item.id) {
@@ -754,6 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func refreshGrid(resetPage: Bool) {
+        let isPath = Self.looksLikeLocalPath(searchQuery)
         // 全屏透出壁纸、窗口模式为深色毛玻璃背景，两种模式下图标标签都用白色
         containerView.gridView.update(
             items: filteredAndSortedApps(),
@@ -762,7 +851,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             rows: settings.rows,
             iconSize: CGFloat(settings.iconSize),
             useLightLabel: true,
-            resetPage: resetPage
+            resetPage: resetPage,
+            emptyMessage: isPath ? "未找到该路径" : "没有找到匹配的应用"
         )
     }
 
@@ -802,7 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         menu.addItem(.separator())
 
-        let aboutItem = NSMenuItem(title: "关于 LaunchOS", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let aboutItem = NSMenuItem(title: "关于 BenLaunch", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         aboutItem.target = NSApp
         menu.addItem(aboutItem)
 
@@ -810,7 +900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateItem.target = self
         menu.addItem(updateItem)
 
-        let quitItem = NSMenuItem(title: "退出 LaunchOS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出 BenLaunch", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.target = NSApp
         menu.addItem(quitItem)
 
@@ -870,7 +960,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updatePresentationOptions()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.32, 1.0)
             panel.animator().alphaValue = 1.0
         }
@@ -898,7 +988,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.14
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
             panel.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
             guard let self = self, !self.isPanelVisible else { return }
@@ -920,6 +1010,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func launchApp(_ item: AppItem) {
         if item.isFolder {
             openFolder(item)
+            return
+        }
+        if item.id.hasPrefix(Self.pathResultPrefix) {
+            revealPathInFinder(item.url)
             return
         }
         if currentFolder != nil { closeFolder(animated: false) }
@@ -957,7 +1051,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// 将应用固定到 macOS 程序坞（若已存在则不重复添加）
     private func addAppToDock(_ item: AppItem) {
-        guard !item.isFolder else { return }
+        guard !item.isFolder, !item.id.hasPrefix(Self.pathResultPrefix) else { return }
         let appURL = item.url.standardizedFileURL
         guard FileManager.default.fileExists(atPath: appURL.path) else { return }
 
@@ -1001,6 +1095,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func toggleHidden(_ item: AppItem) {
+        guard !item.id.hasPrefix(Self.pathResultPrefix) else { return }
         if layout.hiddenAppIDs.contains(item.id) {
             layout.hiddenAppIDs.remove(item.id)
         } else {
